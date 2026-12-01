@@ -36,7 +36,8 @@ AI コーディングエージェント（Antigravity, Cursor, Claude Code, Code
 │       ├── stats-sql-comprehension/  # 統計＆SQL高度解読 (v2.1.0)
 │       ├── teach/                    # 対話型教育ポータル構築
 │       ├── writing-great-skills/     # スキル設計・作成メタガイド
-│       └── falsify-me/               # 批判的検討から建設的改善へ
+│       ├── falsify-me/               # 批判的検討から建設的改善へ
+│       └── i-have-adhd/              # 読みやすい応答スタイル（手動起動）
 ├── docs/
 │   ├── Archives/                # 過去サマリー文書・ZIPアーカイブ
 │   └── Artifacts/               # アクティブ作業用計画・報告書
