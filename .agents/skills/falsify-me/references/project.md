@@ -1,11 +1,31 @@
-# PJ初期：破綻条件から成立する計画へ
+# Early Project: From Failure Conditions to a Viable Plan
 
-目的、成功条件、対象範囲、不可欠な前提、外部依存、取り消しやすさを把握する。コード断片があっても、主目的が成立可能性ならこのモードを中心にする。
+## 1. Viability Contract to Lock
 
-「何が、どの条件で失敗し、どの目的が達成できなくなるか」を因果で記述する。未知の前提は未知とし、未確認のサービス仕様を事実にしない。可能性を列挙するだけで終わらず、元案が既存の制約・管理策で耐えるか再検討する。
+- Lock the objective, success criteria, scope, indispensable prerequisites, external dependencies, and **reversibility** (cost and feasibility of rolling back or stopping once started).
+- Use reversibility to weight judgment rigor and validation order: validate high-irreversibility dependencies before irreversible commitments.
+- Even when code snippets appear, make this the primary mode whenever the core question is plan or architecture viability.
 
-各重要事項へ、最小実験、観測する結果、継続・修正・中止の判断条件を付ける。根拠のない数値目標は作らない。前提検証、範囲縮小、手順変更、方式変更から必要な最小の修正を選ぶ。目的自体が達成不能なら方向転換や中止も示し、要件追加で無理に延命しない。
+## 2. Mode-Specific Challenge Axes
 
-例：オフラインが必須なのに外部APIだけで判定する案は、オフライン時に判定できず成立条件を満たさない。元案FAILSと、ローカル処理を使う改善案の未検証状態は別に示す。通信を止めた環境で期待する入力・結果を観測する実験を提案する。
+- **Causal Failure Paths**: Describe concretely *what* fails, *under what condition*, and *which objective becomes unreachable* (do not stop at listing generic risks).
+- **Unknowns & Unverified External Specs**: Mark unknown prerequisites as unknown; never treat unverified third-party service behavior, quotas, or SLA details as established fact.
+- **Single Points of Failure & Lock-in**: Check whether an early commitment creates irreversible lock-in, silent single points of failure, or unrecoverable data/state loss.
+- **Control Resilience**: Re-examine whether the original plan already survives under stated constraints or existing safeguards before retaining an objection.
 
-出力は、目的と成立条件、最重要の破綻シナリオ、最小実験、改善方針、判断条件を中心にする。影響、既存管理策、対策後の新規・残余リスク、判断者、必要な共有先、再評価する変更をつなぐ。重要な判断では [リスクの詳細](risk-management.md) を読む。リスク受容や着手承認を代行しない。
+## 3. Minimum Experiment and Revision Rules
+
+- Attach a **minimum experiment**, the **observable outcome**, and explicit **continue / revise / stop decision criteria** to each critical unknown.
+- Never invent numeric targets or thresholds without evidence; mark missing thresholds as undecided.
+- Choose the smallest justified intervention: prerequisite verification, scope reduction, step reordering, or design change. If the core objective itself cannot reasonably be met, recommend pivoting or stopping rather than adding heavy requirements to keep a broken plan alive.
+
+## 4. Q9(R1) Escalation Triggers
+
+- Read [risk management](risk-management.md) when the plan involves irreversible commitments, safety/patient impact, regulatory exposure, external-dependency hazards, or uncertain risk acceptance.
+- Connect material failure conditions to impacts, existing controls, estimated secondary/residual risks, decision authority, communication recipients, and review triggers. Never make risk-acceptance or go-ahead decisions on behalf of the responsible owner.
+
+## 5. Output Focus & Example
+
+Prioritize: objective and viability prerequisites (including reversibility), top causal failure scenarios, minimum experiments with decision criteria, minimal revised direction, and risk/acceptance state.
+
+**Example**: A design that requires offline operation yet relies solely on an external API for core judgment cannot meet its viability condition offline (`FAILS` for the offline-capable claim). Report the original plan's `FAILS` verdict separately from the unverified status of a local-processing alternative, and propose an experiment that cuts network access and observes expected inputs and outputs.

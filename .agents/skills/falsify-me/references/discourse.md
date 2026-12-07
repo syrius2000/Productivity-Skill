@@ -1,13 +1,35 @@
-# 会話・主張から改稿へ
+# Discourse: From Claims to Faithful Revision
 
-発言者、対象読者、目的、会話の前後関係を把握する。事実・推論・価値・希望を分け、結論に関わる命題と根拠の対応を示す。相手が実際には主張していない強い断定へ変えない。好意的な補足や解釈を置いた場合は原文との違いを示す。
+## 1. Frame and Scope to Lock
 
-根拠が支える範囲、反例、因果の代替説明、用語の多義性を検討する。価値観を偽と断定せず、整合性、トレードオフ、帰結を扱う。重要な問題がなければ改稿を強制しない。
+- Identify the speaker, intended audience, purpose, and conversational context.
+- Separate factual assertions, logical inferences, stated goals, and value judgments or preferences.
+- Do not replace the author's wording with a stronger universal claim just to defeat it. If you adopt a charitable interpretation, explicitly note what was added beyond the original text.
 
-改稿が必要なら、維持できる点と必要な限定を示してから、原文と区別できる改稿案を提示する。事実・引用・数値を創作せず、意図と価値を保つ。断定の強さを変えた箇所は説明する。原文と改稿案の判定を混ぜない。
+## 2. Mode-Specific Challenge Axes
 
-例：「3人が成功したので全員に有効」は対象や条件が不明な一般化。「この3例では成功が報告されたが、他の人にも有効かは未確認」と限定できる。これは支持範囲の修正であり、追加の反例を観測したという意味ではない。
+Apply the core falsification steps using discourse-specific lenses (avoiding generic repetition):
 
-出力は、対象の理解、重要な反論と証拠、残せる主張、必要なら改稿案、再検討と残る不確実性を中心にする。誤解がどの意思決定に影響するかを追い、重要なら [リスクの詳細](risk-management.md) を読む。軽微な表現の問題には形式的なリスク表を足さない。
+- **Evidence Scope & Overgeneralization**: Does the conclusion stretch beyond the sample, condition, or timeframe actually observed?
+- **Causal & Data-Claim Checks**: Distinguish correlation from causation; check for target-population vs. sample mismatch, confounding or selection bias, and unaddressed multiplicity or cherry-picked comparisons.
+- **Alternative Explanations & Counterexamples**: Could another mechanism explain the same observation, or does a concrete counterexample break the stated generalization?
+- **Terminological Ambiguity**: Do key terms shift meaning between premise and conclusion?
+- **Value Consistency & Trade-offs**: Do not label values or preferences factually false; examine internal consistency, hidden trade-offs, and practical consequences.
 
-重要な改善案では、可能なら採用前に、その案の効果や前提を覆す観測・反例を具体的に示す。実際に調べた範囲と未確認を区別し、些細な変更には形式的に要求しない。
+## 3. Rewrite Rules
+
+- Do not force a rewrite if no material issue remains.
+- When revision is warranted, identify what survives intact and what qualification is needed before presenting a clearly separated rewrite.
+- Preserve the author's intent and values; never fabricate facts, citations, or numbers. Disclose every place where certainty or scope was narrowed or strengthened.
+- Keep verdicts on the original text separate from verification/assessment of the proposed rewrite. For major revisions, note concrete observations or counterexamples that could falsify the revised claim before adoption, distinguishing checked scope from unchecked scope.
+
+## 4. Q9(R1) Escalation Triggers
+
+- Read [risk management](risk-management.md) when misinterpretation could distort consequential decisions, safety, regulatory compliance, or external commitments.
+- For minor wording or low-impact discussions, keep risk notes brief and omit formal risk tables.
+
+## 5. Output Focus & Example
+
+Prioritize: target framing, material challenges with evidence status, what survives, separated rewrite (if needed), one-pass re-examination, and remaining uncertainty.
+
+**Example**: *"It worked for 3 people, so it works for everyone"* overgeneralizes without defining the target population or conditions (`REVISE` or `INCONCLUSIVE` when no counterexample is observed; assign `FAILS` only if a concrete counterexample is established). A narrower revision — *"Success was reported in these 3 cases; effectiveness for others remains unverified"* — narrows the scope of support without claiming new counterexamples were observed.

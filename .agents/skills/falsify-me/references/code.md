@@ -1,13 +1,35 @@
-# コード：契約から反例と最小修正へ
+# Code: From Behavioral Contract to Counterexample and Minimum Fix
 
-期待する入力・出力、状態、副作用、例外、互換性を契約として固定する。契約が不明で判定を変えるときは確認する。入力範囲、状態遷移、並行実行、境界、外部依存から重要なものを選ぶ。
+## 1. Behavioral Contract to Lock
 
-根拠にファイル・行、最小入力、期待結果、実際の結果または導出を示す。既存のガード、呼出側の保証、契約範囲を確認し、成立しない批判を捨てる。読むだけで導出できる失敗はDerived、実行で確認した結果はObserved、追加仮定が必要ならHypothesis。静的推論と実行再現を混ぜない。
+- Lock expected inputs, outputs, state transitions, side effects, exception handling, and backward-compatibility guarantees.
+- Ask for clarification only when an unspecified contract detail would change the verdict; otherwise disclose interpretive assumptions.
 
-例：空入力をValueErrorにする契約で `sum(xs)/len(xs)` のみなら、空リストでZeroDivisionErrorとなることをDerivedとして示せる。空入力のガードを提案し、空入力、単一値、通常値の確認を添える。ガードが既にあれば空入力の批判を撤回する。
+## 2. Mode-Specific Challenge Axes
 
-必要なら契約と互換性を保つ最小差分を提示し、再検討で新たな副作用を探す。ファイル変更や実行はユーザーの許可範囲に従い、案を示しただけで修正済み・試験成功としない。
+Select the axes relevant to the target code:
 
-出力は、契約、重要な問題と証拠、最小反例、必要なら最小修正案、回帰確認と検証状態を中心にする。利用者・データ・業務への影響を追い、重要なら [リスクの詳細](risk-management.md) を読む。医薬品品質に影響する場合は患者保護と該当SOP・判断者を確認する。
+- **Input Boundaries**: Empty inputs, nulls, zero/negative values, extremes, malformed encodings, or type mismatches.
+- **State & Invariants**: Broken state transitions, stale caches, partial-update failures, or violated invariants.
+- **Concurrency & Ordering**: Race conditions, reentrancy, lock/transaction ordering, or non-idempotent retries.
+- **External Dependencies & Errors**: Timeouts, partial failures, swallowed exceptions, or unguarded resource leaks.
+- **Compatibility & Side Effects**: Unintended mutations, breaking API/schema shifts, or silent behavioral regressions.
 
-重要な改善案では、可能なら採用前に、その案の効果や前提を覆す観測・反例を具体的に示す。実際に調べた範囲と未確認を区別し、些細な変更には形式的に要求しない。
+## 3. Evidence and Minimum Fix Rules
+
+- Cite exact files and lines, minimal reproducing input, expected result, and actual or derived result.
+- Confirm existing guards, caller guarantees, and contract scope; withdraw objections defeated by existing code.
+- Maintain strict evidence boundaries: inspected code text and executed runtime outputs are **Observed**; unexecuted behavioral conclusions inferred from reading code are **Derived**; issues requiring unverified external assumptions are **Hypothesis**. Never mix static derivation with executed reproduction.
+- Propose the smallest compatibility-preserving diff when a fix is warranted, and re-examine it once for newly introduced side effects and needed regression tests. For non-trivial changes, note concrete test conditions or observations that could disprove the fix before adoption, distinguishing checked scope from unchecked scope.
+- Respect authorized edit/execution boundaries; never report an unexecuted fix as verified or passing.
+
+## 4. Q9(R1) Escalation Triggers
+
+- Read [risk management](risk-management.md) when defects affect user safety, data integrity, security, critical business workflows, or pharmaceutical quality.
+- In pharmaceutical quality contexts, explicitly address patient protection, relevant SOPs, and the designated decision authority.
+
+## 5. Output Focus & Example
+
+Prioritize: behavioral contract, material issues with evidence labels, minimal counterexample, minimal fix (if warranted), regression checks, and actual verification status.
+
+**Example**: Under a contract requiring `ValueError` on empty input, `sum(xs) / len(xs)` alone raises `ZeroDivisionError` on `[]` — a `Derived` defect from reading the code. Propose an empty-input guard and verify with empty, single-element, and normal inputs; if a guard is already present upstream or inline, withdraw the empty-input objection.

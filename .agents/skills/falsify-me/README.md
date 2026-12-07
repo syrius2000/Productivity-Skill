@@ -16,16 +16,15 @@
 
 ## 正本と評価状態
 
-この配布パッケージの正本はこのディレクトリです。開発履歴・ケース別評価・測定条件を含む開発プロジェクトは [falsify-me開発リポジトリ](https://github.com/syrius2000/falsify-me) にあります。
+このスキル（`falsify-me`）の開発正本は [falsify-me開発リポジトリ](https://github.com/syrius2000/falsify-me)（`skills/falsify-me/`）であり、このディレクトリは汎用スキルポートフォリオ向けの集約・配布パッケージ同期先です。
 
-取り込み時点で、開発側の独立QAはHOLDで、正式配布準備は未達と記録されています。肯定ケース30/30、否定ケース25/25、曖昧ケース5/5のスキル本文読込を観測した探索測定もありますが、これは自動選択の保証、回答品質の再評価、独立QA合格を示しません。従来の自己評価にはC16の自動選択FAILが残り、OpenSpecタスク4.2・4.3も未完了です。詳細と更新後の状態は開発側の [評価サマリー](https://github.com/syrius2000/falsify-me/blob/main/evaluation/results/summary.md)、[選択測定](https://github.com/syrius2000/falsify-me/blob/main/evaluation/results/selection-exploratory-20261110.md)、[引き継ぎ](https://github.com/syrius2000/falsify-me/blob/main/HANDOFF-2026-11-06.md)を確認してください。
+開発側では 2026-11-10 アーカイブ時点で独立 QA が HOLD であり、OpenSpec タスク 4.2・4.3 も未完了のままでした。その後、**2026-12-07 に以下を上流で反映し、本ディレクトリへ同期しました（上流正本コミット `240237f`）**。
+
+- 2026-12-01 の先行改訂（`Observed` のセッション内限定、学習由来知識の `Hypothesis` 扱い、時期依存主張の確認ルール）を上流開発リポジトリへ統合。
+- 全リファレンス（`discourse.md`, `project.md`, `code.md`, `risk-management.md`）を英語化し、ICH Q9(R1)（§3, §4.1–4.6, §5.1–5.3）の評価基準・3 ブロックチェックリスト・3 層分離出力骨格で補強。
+- **改訂後の評価状態**: 2026-12-07 改訂後の **C01–C21 全件再評価・OpenSpec Change 再起票・独立 QA は未実施**です。隔離環境で代表 4 ケース（`C01`, `C08`, `C10`, `C15`）のスポット再実行と Claude Code による読み取り点検のみ実施済みです。
+
+従来の 11 月時点の記録は [評価サマリー](https://github.com/syrius2000/falsify-me/blob/main/evaluation/results/summary.md)、[選択測定](https://github.com/syrius2000/falsify-me/blob/main/evaluation/results/selection-exploratory-20261110.md)、[引き継ぎ](https://github.com/syrius2000/falsify-me/blob/main/HANDOFF-2026-11-06.md) を、Microsoft 365 Copilot 向けの日本語単一ファイル版は [ja/copilot-instructions.md](https://github.com/syrius2000/falsify-me/blob/main/ja/copilot-instructions.md) を参照してください。
 
 この記録は評価上の限界を利用者に伝えるもので、個別の用途で有用性や安全性を保証しません。重要な判断では一次資料、専門家、適用される手順と権限を確認してください。
-
-## 配布版での先行改訂（2026-12-01）
-
-学習時点より後の出来事を記憶で判定しないよう、次の2点を配布版の `SKILL.md` に先行して反映しました。開発リポジトリへの反映と、改訂後の評価は未実施です。
-
-- **Observed** をこのセッションで実際に読んだ・実行したものに限定し、学習由来の知識は確認するまで **Hypothesis** とする。同じ出所の報道は1つの情報源として数える。
-- 時期で真偽が変わる主張は、利用できる手段（Web検索、提供資料、ツール）で確認してから判定し、確認できなければ `INCONCLUSIVE` とする。
 
