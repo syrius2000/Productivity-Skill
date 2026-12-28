@@ -260,5 +260,4 @@ npx skills add syrius2000/Productivity-Skill -g
 本リポジトリは、原則として [MIT License](./LICENSE) のもとで公開されています。
 
 各スキル個別の利用条件については、各スキルの `SKILL.md`（front matter の `license` 項目）または同梱のライセンス文書をご確認ください。
-- **汎用・教育・作業支援スキル（14件）**: `MIT`
-- **`code-understanding-pro`**: `Internal use`（個人利用・社内検討向け。詳細は同梱の [`LICENSE.txt`](./.agents/skills/code-understanding-pro/LICENSE.txt) を参照）
+- **収録スキル（15件）**: すべて `MIT`

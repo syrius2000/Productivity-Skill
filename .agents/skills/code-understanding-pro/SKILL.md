@@ -2,7 +2,7 @@
 name: code-understanding-pro
 description: NEVER invoke autonomously or automatically. Use ONLY when the user explicitly mentions "code-understanding-pro" or "$code-understanding-pro" in their message, or explicitly asks for an "official code understanding report". Do NOT use for general questions about code, debugging, or code explanations.
 version: "2.4.0-ja"
-license: "Internal use"
+license: "MIT"
 ---
 
 # code-understanding-pro
