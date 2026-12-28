@@ -2,7 +2,7 @@
 
 ## Purpose and limits
 
-Check whether ordinary, naturally phrased requests select the intended repository Skill among the 14 Skills in `.agents/skills/`, with particular attention to `falsify-me`, `decision-plan-review`, `implementation-readiness-review`, and `grilling`. This is a small routing smoke evaluation, not a quality guarantee or a release gate.
+Check whether ordinary, naturally phrased requests select the intended repository Skill among the 15 Skills in `.agents/skills/`, with particular attention to `falsify-me`, `decision-plan-review`, `implementation-readiness-review`, and `grilling`. This is a small routing smoke evaluation, not a quality guarantee or a release gate.
 
 ## Fixed scoring
 
@@ -33,7 +33,7 @@ For negative cases, the expected selection is no Skill from the four-skill focus
 
 ## Run record
 
-The initial single-pass measurement is recorded in [portfolio-routing-results.md](./portfolio-routing-results.md). It used all 14 repository Skills visible in this checkout. User-global Skills may also have been available, so the candidate set was not fully isolated. Codex JSON events exposed commands that read focus Skill entrypoints; those reads are the selection evidence. A response that resembles a Skill workflow without an observed entrypoint read is not counted as a confirmed Skill selection. The next run should repeat the cases that missed and use a second pass for stability before editing triggers.
+The initial single-pass measurement is recorded in [portfolio-routing-results.md](./portfolio-routing-results.md). It used all 14 repository Skills visible in that checkout, before `agy-loop` was added; the 15-Skill set has not been measured yet. User-global Skills may also have been available, so the candidate set was not fully isolated. Codex JSON events exposed commands that read focus Skill entrypoints; those reads are the selection evidence. A response that resembles a Skill workflow without an observed entrypoint read is not counted as a confirmed Skill selection. The next run should repeat the cases that missed and use a second pass for stability before editing triggers.
 
 | Date | CLI version | Model | Skill availability | Repetitions | Parallelism | Load evidence | Results |
 | --- | --- | --- | --- | --- | --- | --- | --- |

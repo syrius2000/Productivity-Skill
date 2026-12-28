@@ -1,0 +1,1253 @@
+#!/usr/bin/python3 -I
+# agy-loop : 計画と評価はClaude、実装はAntigravity CLI（agy）、確定とマージは人。使い方は agy-loop --help
+# 標準ライブラリだけで、Macの /usr/bin/python3（3.9）から動く。mainには頼まれたときだけ触り、pushはしない
+import csv, fnmatch, glob, hashlib, json, os, re, select, shlex, shutil, signal, subprocess, sys, time, traceback
+from pathlib import Path
+
+VERSION = "4.0.1"
+HOME = Path(os.environ["HOME"]).resolve()
+SHARE = HOME / ".local/share/agy-loop"  # ひな形、練習課題、自分の設定（config、allow.local.txt）
+STATE = HOME / ".local/state/agy-loop"  # 動かすと増えるもの
+RECORDS, WORK, HISTORY = STATE / "records", STATE / "work", STATE / "history.csv"  # records は agy に見せない
+BIN, CMD, PLEDGE = HOME / ".local/bin/agy-loop", "~/.local/bin/agy-loop", "AI-USE.md"
+KIT = Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.parent / "SKILL.md").exists() else SHARE
+CONF = {"MODEL_FIRST": "gemini-helium-high", "MODEL_RETRY": "gemini-pro-orchestrator-neon", "MAX_ROUND": "3",
+        "AGY_MINUTES": "30", "TEST_MINUTES": "30", "TEST_FENCE": "on", "NOTIFY": "on", "RUNNER": "agy"}
+PAGE = 20000  # Claude Code は3万字で出力を切るので、その手前で分ける
+
+HELP = {
+"": """agy-loop: 計画と評価はClaude、実装はAntigravity CLI（agy）、確定とマージは人。
+患者データ、個人情報、社外秘は対象外です。
+
+普段使う3つ（どれも、終わるまで待って要約を出す）
+  go         計画を渡して1回目を回す（作業コピー、実装、テスト、基準の確認まで）
+  fix        指摘を渡してもう1回
+  done       合格にする。記録して片づける（--merge でマージまで）
+見る
+  check      リポジトリの様子と、計画書の型
+  show       差分とテストの全文
+  status     いま誰の番か（何も付けずに agy-loop でも同じ）
+はじめに、おわりに
+  hands      手足のセッションの待ち受けを始める（人が端末で打つ）
+  init       このリポジトリの約束を決める（誰のものか、AIに渡してよいか、誰が引き継ぐか）
+  stop       作業をやめる。変更の控えは残す
+  practice   練習用のリポジトリを作る
+  uninstall  この道具を外す
+使い方: agy-loop 操作 --help      版: agy-loop --version
+""",
+"go": """agy-loop go 作業名 [--more] [--sum 数] <<'END'  … 計画書 …  END
+作業コピーとブランチ work/作業名 を作り、着手前のテスト、実装、テスト、基準と検査の確認まで進めて要約を出します。
+  まだ実行中と出たら、同じコマンドをもう一度打つと続きを待ちます。止まった回のやり直しも同じです。
+  --more   まだ続きがある（長い計画を分けて送るとき。最後の1つだけ付けない）
+  --sum    送った文の cksum。違っていたら始めない
+計画書の型は agy-loop check に出ます。途中で「=== checks/名前」「=== hidden」の行を置くと、そこから先は別のファイルになります。
+""",
+"fix": """agy-loop fix 作業名 [--again] <<'END'
+COMMIT: 評価したコミット
+- [中] src/ci.R:42 指摘
+END
+指摘を渡して、もう1回実装させます。前の回と同じ理由で落ちたときと、往復の上限では、始めずに人へ返します。
+  前の回と同じ指摘なら [中・再] と書きます。  --again は、人が「続けて」と言ったときだけ。
+""",
+"done": """agy-loop done 作業名 [--merge] <<'END'
+COMMIT: 合格と評価したコミット
+- [低] 残した指摘（なければこの行はなし）
+END
+最後の回のコミットと同じで、関門が全部通っているときだけ合格にします。計画と結果を docs/agy-loop/ に残して
+作業ブランチに入れ、作業コピーを消します。ブランチは残るので、マージは人がします。
+  --merge  合わせてテストしてから、今のブランチに入れる。人がその回について頼んだときだけ。pushはしない
+""",
+"check": """agy-loop check [python|r|stan]
+リポジトリの様子（止まる理由、知らせ、ファイル、言語の版、実装役）と、計画書の型を出します。何も変えません。
+""",
+"show": """agy-loop show 作業名 [--page 番号]
+評価に要る全文（着手前のテスト、テスト、基準と検査の出力、差分）を、分けて出します。続きのコマンドは最後の行に出ます。
+""",
+"status": """agy-loop status
+作業の一覧と、いま誰の番かを出します。成績の表（CSV）と設定ファイルの場所も出します。
+""",
+"hands": """agy-loop hands [名前] [--mode auto|dontAsk] [--print]
+使うリポジトリの中で、人が端末から打ちます。初めてなら約束の質問に答え、そのあと待ち受けが始まります。
+出たURLをブラウザか携帯で開きます。この画面には文字を打てません。やめるときは control + C。
+agy-loop の操作は許可を聞かずに通り、push、sudo、ssh などは断ります。普段のClaude Codeの設定は変えません。
+  --mode   auto（初期値）は、ほかの操作も判定役が見て進める。dontAsk は、許していない操作を聞かずに断る
+  --print  始めずに、打つコマンドと設定を見る
+""",
+"init": """agy-loop init [--owner 持ち主 --ai-ok yes|no|unknown --basis 誰がいつ許可 --successor 引き継ぐ人] [--data-ok ファイル…]
+答えを AI-USE.md に書いてコミットします。何も付けなければ端末で聞きます。答えは人が決めます。
+  --data-ok  データらしいファイルのうち、合成データか公開データだと人が確かめたもの（リポジトリの一番上から見た場所）
+""",
+"stop": """agy-loop stop 作業名
+実行中なら止め、変更の控えを記録に残して、作業コピーとブランチを消します。
+""",
+"practice": """agy-loop practice [作る場所]
+練習用の小さなリポジトリを作ります。中身はすべて作り物です。
+""",
+"install": """agy-loop install [--dry-run]      （install.sh から使います）
+~/.local/ の下に入れます。前の版のファイルは、控えを取ってから片づけます。
+""",
+"uninstall": """agy-loop uninstall [--dry-run] [--purge]
+道具を外します。記録と自分の設定は残します。--purge はそれも消します（元に戻せません）。
+""",
+}
+
+
+class Stop(Exception):
+    """人に見せて止まる。code 1: 止めた、2: 使い方の誤り、3: 人に返す"""
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.code = code
+
+
+# ---------- 小さな道具 ----------
+def read(p, default=""):
+    try:
+        return Path(p).read_text(encoding="utf-8", errors="surrogateescape")
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return default
+
+def write(p, text):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".new")
+    tmp.write_text(text, encoding="utf-8", errors="surrogateescape")
+    tmp.replace(p)
+
+def out(cmd, cwd=None, env=None, stdin=None):
+    """コマンドを動かし (終了コード, 標準出力) を返す。なければ 127"""
+    try:
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, input=stdin, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape",
+                           **({} if stdin is not None else {"stdin": subprocess.DEVNULL}))
+        return r.returncode, r.stdout if r.returncode == 0 else r.stdout + r.stderr
+    except OSError as e:
+        return 127, str(e)
+
+def git(*a, cwd=None, ok=False):
+    code, text = out(["git", "-c", "core.quotepath=off", "-c", "color.ui=never", *a], cwd=cwd)
+    if code and not ok:
+        raise Stop("gitが失敗しました: git %s\n%s" % (" ".join(map(str, a)), text.strip()))
+    return text if not code else (None if ok else text)
+
+def lines0(text):
+    return [x for x in (text or "").split("\0") if x]
+
+def matches(path, pats):
+    return any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") or fnmatch.fnmatch(path, p) for p in pats)
+
+def load_conf():
+    for line in read(SHARE / "config").splitlines():
+        k, _, v = (x.strip() for x in line.partition("="))
+        if k in CONF and v and (not CONF[k].isdigit() or v.isdigit()):
+            CONF[k] = v
+        elif line.strip() and not line.startswith("#"):
+            print("注意: 設定の行を読めないので、初期値で続けます: " + line)
+
+def notify(text):
+    if CONF["NOTIFY"] == "on" and shutil.which("osascript"):
+        out(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "agy-loop"', "-e", "end run", text])
+
+def ps_start(pid):
+    return out(["ps", "-o", "lstart=", "-p", str(pid)])[1].strip()
+
+
+# ---------- リポジトリと約束 ----------
+class Repo:
+    def __init__(self):
+        c = git("rev-parse", "--git-common-dir", ok=True)
+        if c is None:
+            raise Stop("ここはgitのリポジトリではありません。使うリポジトリのフォルダに移ってから、もう一度どうぞ")
+        self.common = Path(c.strip()).resolve()
+        if self.common.name != ".git" or ".git/modules" in str(self.common):
+            raise Stop("サブモジュールなど、この形のリポジトリには対応していません")
+        self.top = self.common.parent
+        self.id = re.sub(r"[^A-Za-z0-9._-]", "_", self.top.name) + "-" + hashlib.sha1(str(self.common).encode()).hexdigest()[:8]
+
+    def git(self, *a, ok=False):
+        return git(*a, cwd=self.top, ok=ok)
+
+    def pledge(self, key, committed=True):
+        text = (self.git("show", "HEAD:" + PLEDGE, ok=True) or "") if committed else read(self.top / PLEDGE)
+        m = re.search(r"^%s: *(.*?)\s*$" % key, text, re.M)
+        return m.group(1) if m else ""
+
+    def ai_ok(self):
+        return self.pledge("AI_OK") == "yes" and (not (self.top / PLEDGE).exists() or self.pledge("AI_OK", False) == "yes")
+
+    def data_ok(self):
+        m = re.search(r"^DATA_ALLOW:.*\n((?:- .*\n?|\s*\n)*)", self.git("show", "HEAD:" + PLEDGE, ok=True) or "", re.M)
+        return [x[2:].strip() for x in m.group(1).splitlines() if x.startswith("- ")] if m else []
+
+    def suspects(self):
+        """AIに渡してはいけないかもしれないもの → {見つけた場所: [ファイル]}"""
+        allow, tree = self.data_ok(), lines0(self.git("ls-tree", "-rz", "HEAD", ok=True))
+        head = {x.split("\t", 1)[1]: x.split()[0:3] for x in tree}
+        links = [f for f, m in head.items() if m[0] == "120000" and outside(self.git("cat-file", "blob", m[2], ok=True) or "")]
+        past = set(lines0(self.git("log", "--all", "--reflog", "--no-renames", "--diff-filter=AM", "--name-only", "-z", "--format=", ok=True)))
+        ok = lambda fs: sorted(f for f in fs if not matches(f, allow))
+        found = {"今のファイル": ok([f for f in head if DATA.search(f) or KEYS.search(f)] + links),
+                 "gitで管理していないファイル": ok(f for f in data_in(self.top) if f not in head),
+                 "gitの記録に残っているだけのファイル": ok(f.strip("\n") for f in past if DATA.search(f) and f.strip("\n") not in head)}
+        return {k: v for k, v in found.items() if v}
+
+    def guard(self):
+        """必ず止めるのは、ここの2つだけ"""
+        if not self.ai_ok():
+            raise Stop("AIに渡してよいという記録がありません（%s）。人が端末で %s init を打って答えてください" % (PLEDGE, CMD))
+        found = self.suspects()
+        if found:
+            raise Stop("患者データか社外秘かもしれないファイルがあります。人が確かめてください\n" + show_suspects(found))
+
+DATA = re.compile(r"\.(csv|tsv|psv|xls[xmb]?|ods|sas7b[dc]at|xpt|z?sav|por|dta|jmp|mat|rds|rda|rdata|rdb|qs|fst|feather|parquet|arrow|orc|avro|"
+                  r"db|dbf|sqlite3?|duckdb|mdb|accdb|h5|hdf5|pkl|pickle|joblib|np[yz]|jsonl|ndjson|dat|dcm|nii|edf|numbers|zip|gz|bz2|xz|zst|7z|tar|tgz|rar)$", re.I)
+KEYS = re.compile(r"(^|/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.Renviron|\.netrc|id_rsa|id_ed25519|[^/]*\.pem|credentials\.json)$")
+SKIP_DIRS = {".git", ".venv", "renv", "node_modules", "__pycache__"}
+
+def outside(target):
+    return target.startswith("/") or ".." in target.split("/")
+
+def data_in(root):
+    """フォルダの中のデータらしいファイルと、外を指すリンク（無視しているものも含む）"""
+    for d, dirs, files in os.walk(root):
+        rel = os.path.relpath(d, root)
+        for f in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+            p, full = os.path.normpath(os.path.join(rel, f)), os.path.join(d, f)
+            if DATA.search(p) or (os.path.islink(full) and outside(os.readlink(full))):
+                yield p
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+
+def show_suspects(found):
+    rows = []
+    for k, v in found.items():
+        rows += ["%s: %d個" % (k, len(v))] + ["  " + f for f in v[:20]] + (["  …"] if len(v) > 20 else [])
+    names = [f for v in found.values() for f in v]
+    rows.append("本物のデータなら、リポジトリのフォルダの外へ移します（.gitignore で無視するだけでは、AIから読めます）。")
+    if len(names) <= 20:
+        rows.append("全部が合成データか公開データだと人が確かめたら: %s init --data-ok %s" % (CMD, " ".join(map(shlex.quote, names))))
+    return "\n".join(rows)
+
+
+# ---------- 計画書 ----------
+PART = re.compile(r"^=== (plan|hidden|checks/[A-Za-z0-9_-][A-Za-z0-9._-]*|hidden/[A-Za-z0-9_-][A-Za-z0-9._-]*)[ \t]*$", re.M)
+LEAK = re.compile(r"隠し(検査|テスト)|評価役.*検査|hidden[ _/-]*(check|test)|check\.sh|\.eval|agy-loop/records", re.I)
+
+def parse_bundle(text):
+    bits = PART.split(text.replace("\r\n", "\n"))
+    files = {"plan": bits[0]}
+    for name, body in zip(bits[1::2], bits[2::2]):
+        files["hidden/check.sh" if name == "hidden" else name] = body.lstrip("\n")
+    return files
+
+def parse_plan(files):
+    text, bad = files["plan"], []
+    get = lambda k: (re.search(r"^%s:[ \t]*(.*?)[ \t]*$" % k, text, re.M) or [None, ""])[1]
+    split = lambda s: [x.strip() for x in s.replace("、", ",").split(",") if x.strip()]
+    p = {k: get(k) for k in ("TEST", "LANG", "MODEL", "MINUTES")}
+    p.update({k: split(get(k)) for k in ("PATHS", "EDIT", "LOCAL")})
+    p["AC"] = [{"id": "AC-" + m[0], "want": m[1], "cmd": m[2]} for m in re.findall(r"^(?:#+ *)?AC-(\d+): *(.+)\n+CHECK: *(.+?)\s*$", text, re.M)]
+    for k, why in (("TEST", "テストを1行で動かすコマンド"), ("LANG", "動かす言語の版。例: Python 3.9 / R 4.3, CmdStan 2.36 / 今の版"), ("PATHS", "変えてよい場所。例: src/, tests/")):
+        if not p[k]:
+            bad.append("%s: がありません（%s）" % (k, why))
+    ids = re.findall(r"^(?:#+ *)?(AC-\d+)", text, re.M)
+    if not ids or sorted(ids) != sorted({a["id"] for a in p["AC"]}):
+        bad.append("合格基準は「AC-1: 期待する値」の次の行に「CHECK: 1行のコマンド」と書きます（番号は重ねない）")
+    for x in p["PATHS"] + p["EDIT"] + p["LOCAL"]:
+        if x.startswith(("/", "~", "-")) or x in (".", "./", "*", "**", PLEDGE) or ".." in x.split("/") or x.split("/")[0] in (".git", ".loop"):
+            bad.append("この場所は指定できません: " + x)
+    if p["LANG"] and p["LANG"] != "今の版" and not lang_items(p["LANG"]):
+        bad.append("LANG の書き方が違います: %s（例: Python 3.9 / R 4.3, CmdStan 2.36 / 今の版）" % p["LANG"])
+    if p["MINUTES"] and not p["MINUTES"].isdigit():
+        bad.append("MINUTES は分を数字で書きます")
+    if not files.get("hidden/check.sh", "").strip():
+        bad.append("「=== hidden」の検査がありません（落ちたら0以外で終わるシェル。実装役には見せない）")
+    if any(LEAK.search(v) for k, v in files.items() if not k.startswith("hidden/")):
+        bad.append("計画書か checks に、実装役に見せない検査のことが書いてあります。消してください")
+    if bad:
+        raise Stop("計画書を直してください。まだ何も始めていません\n" + "\n".join("- " + b for b in bad))
+    return p
+
+
+# ---------- 言語の版 ----------
+def lang_items(s):
+    """「Python 3.9以上, R 4.3」→ [(Python, 3.9), (R, 4.3)]。「以上」は、書いた版で動かす。形が違えば []"""
+    items = [re.fullmatch(r"(python|r|cmdstan) *(\d+\.\d+)", x.replace("以上", "").strip(), re.I) for x in s.replace("、", ",").split(",")]
+    if not all(items) or len({m[1].lower() for m in items}) != len(items):
+        return []
+    return [({"python": "Python", "r": "R", "cmdstan": "CmdStan"}[m[1].lower()], m[2]) for m in items]
+
+def lang_real(name, path):
+    """動かして出た版（名前は信用しない）"""
+    if name == "CmdStan":
+        m = re.search(r"^CMDSTAN_VERSION *:= *(\S+)", read(Path(path) / "makefile"), re.M)
+        return m[1] if m and os.access(Path(path) / "bin/stanc", os.X_OK) else ""
+    # -e の中に \ を書かない。Mac の R は起動の途中で sh の echo を通り、\\1 が制御文字に化ける
+    code, text = out([path, "-I", "-c", "import sys; print(sys.version.split()[0])"] if name == "Python"
+                     else [path, "--vanilla", "-e", "cat(as.character(getRversion()))"])
+    m = re.search(r"\d+\.\d+\.\S+", text)
+    return m[0] if code == 0 and m else ""
+
+def lang_places(name, v="*"):
+    """候補の場所。v が * なら全部"""
+    g = lambda pat: sorted(glob.glob(pat.replace("**", "*")), reverse=True)
+    h = str(HOME)
+    if name == "Python":
+        dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", h + "/.local/bin", "/Library/Frameworks/Python.framework/Versions/*/bin",
+                h + "/.pyenv/versions/*/bin", h + "/.local/share/uv/python/*/bin"]
+        c = [shutil.which("python3"), shutil.which("python" + v)] + [x for d in dirs for x in g(d + "/python" + ("3.[0-9]*" if v == "*" else v))] + ["/usr/bin/python3"]
+        c = [x for x in c if x and not x.endswith("-config")]
+    elif name == "R":
+        c = [shutil.which("Rscript")] + [x for d in ("/usr/local/bin/Rscript-", "/opt/R/", "/Library/Frameworks/R.framework/Versions/") for x in g(d + v + "*")]
+        c = [x if x is None or "/bin/Rscript" in x else x + ("/Resources/bin/Rscript" if "Frameworks" in x else "/bin/Rscript") for x in c]
+    else:
+        c = [os.environ.get("CMDSTAN")] + g(h + "/.cmdstan/cmdstan-" + v + "*")
+    return [x for x in dict.fromkeys(c) if x and os.path.exists(x)]
+
+def lang_found(name):
+    vs = {".".join(r.split(".")[:2]) for r in (lang_real(name, p) for p in lang_places(name)) if r}
+    return sorted(vs, key=lambda s: [int(x) for x in s.split(".")])
+
+def lang_setup(want):
+    """→ {used: 表示用の版, path: PATHの先頭に足す場所, env, rlib}。その版がなければ、代わりを使わずに止める"""
+    r = {"used": "", "path": [], "env": {}, "rlib": str(STATE / "R-lib")}
+    if want == "今の版":
+        now = [(n, lang_real(n, p)) for n, p in (("Python", shutil.which("python3")), ("R", shutil.which("Rscript"))) if p]
+        return dict(r, used=", ".join("%s %s" % x for x in now if x[1]))
+    for name, v in lang_items(want):
+        hit = next(((p, x) for p, x in ((p, lang_real(name, p)) for p in lang_places(name, v)) if x.split(".")[:2] == v.split(".")), None)
+        if not hit:
+            raise Stop("%s %s が、このMacで見つかりません（あるのは: %s）。人が入れるか、版を決め直してください。別の版で代わりには試しません"
+                       % (name, v, "、".join(lang_found(name)) or "なし"))
+        r["used"] += (", " if r["used"] else "") + "%s %s" % (name, hit[1])
+        if name == "CmdStan":
+            r["env"]["CMDSTAN"] = hit[0]
+            continue
+        d = STATE / "tools" / ("%s-%s" % (name.lower(), v))
+        run = {"python3": "", "python": "", "python" + v: "", "pip": " -m pip", "pip3": " -m pip"} if name == "Python" else {"Rscript": "", "R": ""}
+        for n, a in run.items():
+            to = hit[0] if n != "R" else str(Path(hit[0]).with_name(Path(hit[0]).name.replace("Rscript", "R")))
+            write(d / n, '#!/bin/bash\nexec %s%s "$@"\n' % (shlex.quote(to), a))
+            (d / n).chmod(0o755)
+        r["path"].append(str(d))
+        if name == "R":
+            r["rlib"] += "-" + v
+    return r
+
+
+# ---------- 実装役とテストの囲い ----------
+ALLOW = ["read_url(%s)" % u for u in ("cran.r-project.org", "cloud.r-project.org", "packagemanager.posit.co", "stan-dev.r-universe.dev", "pypi.org", "files.pythonhosted.org")]
+DENY = ["command(%s)" % c for c in ("git push", "regex:git .* push.*", "sudo", "su", "ssh", "scp", "sftp", "gh", "security", "launchctl", "osascript")]
+SECRET = [str(HOME / p) for p in (".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials", ".config/gh", ".config/gcloud", ".Renviron", ".pypirc", ".claude", ".codex", "Library/Keychains")]
+IGNORE = "__pycache__/\n*.pyc\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n.ipynb_checkpoints/\n.venv/\n.DS_Store\n.Rhistory\n.RData\n.Rproj.user/\n"
+PROMPT = """.loop/plan.md を読み、そこに書かれた範囲だけを実装してください。
+.loop/review.md があれば、そこの指摘をすべて直してください。.loop/test-result.txt は前回のテスト結果です。
+守ること:
+- 変えてよいのは PATHS の中だけ。.loop/ の中は変えない。
+- 元からあるテストを消さない、ゆるめない、飛ばさない。
+- git の commit、push、ブランチの切り替えはしない。
+- あなたは実装だけの係。agy-loop というSkillやコマンドは使わない。
+- パッケージを足すのは計画書にあるときだけ。Rは環境変数 R_LIBS の最初の場所へ、Pythonはこのフォルダの .venv へ入れる。
+- 動かす版は %s。この版で動く書き方だけを使う。元からあるコードも、この版で読み込めるままにする。
+- 許可や隔離のためにできなかった操作があれば、最後の返答に「BLOCKED: 操作と理由」を1件1行で必ず書く。
+"""
+
+def quiet_env(lang):
+    """鍵を渡さず、git push も効かなくする（実装役とテストの両方に使う）"""
+    e = {k: v for k, v in os.environ.items() if not re.search(r"(TOKEN|SECRET|API_KEY|ACCESS_KEY|PASSWORD|_PAT)|^SSH_AUTH_SOCK$|^GIT_", k)}
+    urls = ["https://", "http://", "ssh://", "git@", "file://", "/"]
+    conf = [("url.push-disabled://.pushInsteadOf", u) for u in urls] + [("credential.helper", "")]
+    e.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/usr/bin/false", "GIT_CONFIG_COUNT": str(len(conf))})
+    for i, (k, v) in enumerate(conf):
+        e["GIT_CONFIG_KEY_%d" % i], e["GIT_CONFIG_VALUE_%d" % i] = k, v
+    e["PATH"] = os.pathsep.join(lang["path"] + [os.environ.get("PATH", "/usr/bin:/bin")])
+    e.update(lang["env"])
+    if shutil.which("Rscript", path=e["PATH"]):
+        libs = out(["Rscript", "--no-init-file", "--no-site-file", "-e", 'cat(.libPaths(), sep = ":")'], env=dict(e))[1].strip()
+        Path(lang["rlib"]).mkdir(parents=True, exist_ok=True)
+        e["R_LIBS"] = lang["rlib"] + ":" + libs
+    return e
+
+def hidden_from_agy(t):
+    """実装役とテストから読ませない場所。検査、記録、元のリポジトリの中身、鍵"""
+    others = [str(p) for p in t.repo.top.iterdir() if p.name != ".git"]
+    return [str(RECORDS), str(STATE / "backup"), str(SHARE), str(HISTORY), str(BIN)] + others + SECRET
+
+def agy_settings(t, lang, env):
+    """この1回だけの設定。普段の agy の設定は変えない"""
+    dirs = ["/opt/homebrew", "/usr/local", "/Library/Frameworks/R.framework", "/Library/Frameworks/Python.framework", "/Library/Developer/CommandLineTools",
+            str(HOME / ".cmdstan"), str(HOME / ".R"), str(HOME / "Library/R"), lang["env"].get("CMDSTAN", ""), str(STATE / "tools")]
+    dirs += env.get("R_LIBS", "").split(":")[1:] + out(["python3", "-I", "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"], env=env)[1].split("\n")
+    if "R_LIBS" in env:
+        dirs.append(out(["Rscript", "--vanilla", "-e", "cat(R.home())"], env=env)[1])
+    dirs = [os.path.realpath(d) for d in dirs if d and os.path.isdir(d)]
+    dirs = [d for d in dict.fromkeys(dirs) if d not in ("/", "/usr") and not str(STATE).startswith(d + "/") and (d == str(STATE / "tools") or not d.startswith(str(STATE)))]
+    extra = [x.strip().replace("(~/", "(%s/" % HOME) for x in read(SHARE / "allow.local.txt").splitlines() if x.strip() and not x.startswith("#")]
+    allow = ["write_file(%s)" % t.wt, "write_file(%s)" % lang["rlib"], "read_file(%s)" % t.repo.common] + ["read_file(%s)" % d for d in dirs] + ALLOW + extra
+    deny = ["read_file(%s)" % p for p in hidden_from_agy(t) + [str(HOME / ".agents/skills/agy-loop"), str(HOME / ".gemini/skills/agy-loop")]]
+    return json.dumps({"trustedWorkspaces": [str(t.wt)], "permissions": {"allow": allow, "deny": deny + ["write_file(%s)" % t.repo.top] + DENY}}, ensure_ascii=False, indent=1)
+
+def fenced(t, place, rlib, cmd):
+    """テストの囲い（Macの sandbox-exec）。書けるのは使い捨ての場所だけ、鍵と記録は読めない"""
+    if CONF["TEST_FENCE"] != "on" or not shutil.which("sandbox-exec"):
+        return ["bash", "-c", cmd]
+    q = lambda ps: " ".join("(subpath %s)" % json.dumps(p, ensure_ascii=False) for p in ps)
+    tmp = os.path.realpath(os.environ.get("TMPDIR", "/tmp"))
+    ok = [str(place), rlib, tmp, "/private/tmp", "/private/var/folders", "/dev", str(HOME / "Library/Caches"), str(HOME / ".cmdstan")]
+    no = ["/usr/bin/osascript", "/bin/launchctl", "/usr/bin/security", "/usr/bin/sudo", "/usr/bin/ssh", "/usr/bin/open"]
+    prof = "(version 1)(allow default)(deny file-write*)(allow file-write* %s)(deny file-read* file-write* %s)(deny process-exec %s)" % (q(ok), q(hidden_from_agy(t)), q(no))
+    return ["sandbox-exec", "-p", prof, "bash", "-c", cmd]
+
+
+# ---------- 1つの作業 ----------
+class Task:
+    def __init__(self, repo, name):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or "") or name in ("main", "master") or ".done-" in name:
+            raise Stop("作業名は英数字と . _ - で書いてください: %s" % name, 2)
+        self.repo, self.name, self.branch = repo, name, "work/" + name
+        self.s = RECORDS / repo.id / name
+        self.wt = WORK / repo.id / name
+        self.meta = json.loads(read(self.s / "task.json") or "{}")
+
+    @property
+    def files(self):
+        return parse_bundle(read(self.s / "bundle.txt"))
+
+    @property
+    def plan(self):
+        return parse_plan(self.files)
+
+    def save(self, **kw):
+        self.meta.update(kw)
+        write(self.s / "task.json", json.dumps(self.meta, ensure_ascii=False, indent=1))
+
+    def g(self, *a, ok=False):
+        """作業コピー用のgit。.git や設定を書き換えられても影響を受けず、フックも動かさない"""
+        c = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "status.showUntrackedFiles=normal", "commit.gpgsign=false", "core.excludesFile=%s" % (self.s / "ignore")]
+        if not git("config", "user.email", cwd=self.repo.top, ok=True):
+            c += ["user.name=agy-loop", "user.email=agy-loop@localhost"]
+        return git("--git-dir=" + self.meta["gitdir"], "--work-tree=%s" % self.wt, *[x for y in c for x in ("-c", y)], *a, cwd=self.wt, ok=ok)
+
+    def diff(self, *a):
+        return self.g("--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", *a)
+
+    def head(self):
+        return self.g("rev-parse", "HEAD").strip()
+
+    def rounds(self):
+        """評価まで来た回だけ（止まった回は数えない）"""
+        r = [json.loads(read(p)) for p in self.s.glob("round-*/result.json")]
+        return sorted((x for x in r if x["state"] == "DONE"), key=lambda x: x["round"])
+
+    def last(self):
+        return json.loads(read(self.s / "last.json") or "{}")
+
+    def running(self):
+        r = json.loads(read(self.s / "run.json") or "{}")
+        return bool(r) and bool(r["start"]) and ps_start(r["pid"]) == r["start"]
+
+    def fill_loop(self):
+        """.loop を、手元の控えから作り直す（実装役が何を書いても、使うのは控え）"""
+        d = self.wt / ".loop"
+        if d.is_symlink() or d.is_file():
+            d.unlink()
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(self.s / "loop", d)
+
+    # ---- 始める ----
+    def create(self, text):
+        files = parse_bundle(text)
+        plan = parse_plan(files)
+        self.repo.guard()
+        used = lang_setup(plan["LANG"])["used"]
+        if self.repo.git("show-ref", "--verify", "refs/heads/" + self.branch, ok=True):
+            raise Stop("ブランチ %s がもうあります。別の作業名にしてください" % self.branch)
+        if self.repo.git("rev-parse", "HEAD", ok=True) is None:
+            raise Stop("コミットがまだありません。先に %s init を" % CMD)
+        dirty = [x for x in self.repo.git("status", "--porcelain").splitlines()]
+        self.wt.parent.mkdir(parents=True, exist_ok=True)
+        STATE.chmod(0o700)
+        self.repo.git("worktree", "prune")
+        self.repo.git("worktree", "add", "-q", "-b", self.branch, self.wt, "HEAD")
+        write(self.s / "bundle.txt", text)
+        for name, body in files.items():
+            write(self.s / ("loop/plan.md" if name == "plan" else name if name.startswith("hidden/") else "loop/" + name), body)
+        for f in (KIT / "checks").glob("loads.*"):  # 前からあるコードの読み込みを確かめる、出来合いの見本
+            if not (self.s / "loop/checks" / f.name).exists():
+                write(self.s / "loop/checks" / f.name, read(f))
+        ex = git("config", "--path", "core.excludesFile", ok=True)
+        write(self.s / "ignore", IGNORE + read(ex.strip() if ex else HOME / ".config/git/ignore"))
+        self.save(format=4, name=self.name, repo=str(self.repo.top), base=self.repo.git("rev-parse", "HEAD").strip(),
+                  gitdir=git("rev-parse", "--absolute-git-dir", cwd=self.wt).strip(), dotgit=read(self.wt / ".git"), sum=norm(text), tail="")
+        (self.s / "draft").unlink() if (self.s / "draft").exists() else None
+        print("作業コピーを作りました: %s から %s（%s で動かします）" % (self.meta["base"][:7], self.branch, used or "今の版"))
+        if dirty:
+            print("注意: コミットしていない変更が %d 件あります。**作業コピーには入っていません**: %s" % (len(dirty), "、".join(x[3:] for x in dirty[:5])))
+
+    def start(self, n):
+        self.repo.guard()
+        want = self.rounds()[-1]["commit"] if n > 1 else self.meta["base"]
+        write(self.wt / ".git", self.meta["dotgit"])
+        self.g("symbolic-ref", "HEAD", "refs/heads/" + self.branch)
+        if self.head() != want:
+            raise Stop("作業ブランチが、前の回のコミットから動いています。やめるなら: %s stop %s" % (CMD, self.name))
+        self.keep_leftover("round-%d の前" % n)
+        made = set(lines0(self.diff("--name-only", "-z", self.meta["base"], "HEAD")))
+        made |= {f for p in self.s.glob("round-*/result.json") for f in json.loads(read(p)).get("ignored", [])}
+        data = [f for f in data_in(self.wt) if not matches(f, self.repo.data_ok()) and not matches(f, made)]  # この作業で実装役が作ったものは除く
+        if data:
+            raise Stop("作業コピーに、データらしいファイルがあります: " + "、".join(data[:8]))
+        self.fill_loop()
+        self.sweep()
+        d = self.s / ("round-%d" % n)
+        if d.exists():  # 止まった回のやり直し
+            d.rename(self.s / ("%s.try-%d" % (d.name, len(list(self.s.glob(d.name + ".try-*"))) + 1)))
+        d.mkdir()
+        log = open(self.s / "worker.log", "w")
+        p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "__work", str(self.s), str(n)], cwd=self.repo.top,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        write(self.s / "run.json", json.dumps({"pid": p.pid, "start": ps_start(p.pid), "round": n}))
+
+    def keep_leftover(self, why):
+        """取り込んでいない変更があれば、控えてから消す"""
+        self.g("reset", "-q")
+        if self.g("status", "--porcelain", "--", ".", ":(exclude).loop").strip():
+            to = self.s / ("leftover-" + time.strftime("%Y%m%d-%H%M%S"))
+            shutil.copytree(self.wt, to, symlinks=True, ignore=shutil.ignore_patterns(".git", ".loop", ".venv"))
+            print("%sに残っていた変更を控えて、片づけました: %s" % (why, to))
+        self.g("reset", "-q", "--hard")
+        self.g("clean", "-ffdq", "-e", "/.loop")
+
+    # ---- 裏で動く1回分 ----
+    def limited(self, cmd, cwd, env, to, minutes):
+        """時間を区切って動かし、出力を to に書いて終了コードを返す。時間切れは 124"""
+        with open(to, "wb") as f:
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+            write(self.s / "child.json", json.dumps({"pid": p.pid, "start": ps_start(p.pid)}))
+            try:
+                code = p.wait(timeout=float(minutes) * 60)
+            except subprocess.TimeoutExpired:
+                kill(p.pid)
+                p.wait()
+                code = 124
+        kill(p.pid)  # 残った孫も止める
+        with open(to, "a", encoding="utf-8") as f:
+            f.write("\n%sexit code: %d\n" % ("（時間切れ）\n" if code == 124 else "", code))
+        return code
+
+    def verify(self, commit, cmd, to, lang, env, minutes, hidden=False, merge=None):
+        """コミットだけを取り出した使い捨ての場所で動かす。作業コピーを汚さず、コミット漏れも見つかる"""
+        box = Path(os.path.realpath(WORK / self.repo.id)) / (".verify-%s-%d" % (self.name, os.getpid()))
+        shutil.rmtree(box, ignore_errors=True)
+        try:
+            no = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=agy-loop", "-c", "user.email=agy-loop@localhost"]
+            git(*no, "clone", "-q", "--shared", "--no-checkout", self.repo.common, box / "repo")
+            v = box / "repo"
+            git(*no, "checkout", "-q", "--detach", commit, cwd=v)
+            git("remote", "remove", "origin", cwd=v)
+            if merge and git(*no, "merge", "-q", "--no-ff", "-m", "try", merge, cwd=v, ok=True) is None:
+                return None
+            shutil.rmtree(v / ".loop", ignore_errors=True)
+            shutil.copytree(self.s / "loop", v / ".loop")
+            for f in [".venv"] + self.plan["LOCAL"]:
+                src, dst = self.wt / f, v / f.rstrip("/")
+                if src.exists() and not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.symlink_to(src)
+            if hidden:
+                shutil.copytree(self.s / "hidden", v / ".eval")
+            code = self.limited(fenced(self, box, lang["rlib"], cmd), v, env, box / "out.txt", minutes)  # 記録の中は囲いが止めるので、書いてから移す
+            shutil.copyfile(box / "out.txt", to)
+            return code
+        finally:
+            shutil.rmtree(box, ignore_errors=True)
+
+    def work(self, n):
+        d, plan, t0 = self.s / ("round-%d" % n), self.plan, time.time()
+        lang = lang_setup(plan["LANG"])
+        env, minutes = quiet_env(lang), plan["MINUTES"] or CONF["TEST_MINUTES"]
+        model = (plan["MODEL"] or CONF["MODEL_FIRST"]) if n == 1 else CONF["MODEL_RETRY"]
+        r = {"round": n, "model": model, "lang": lang["used"], "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "notes": []}
+        stage = lambda s: write(self.s / "stage", s)
+
+        def end(state, note=""):
+            r.update(state=state, note=note, sec=int(time.time() - t0))
+            write(d / "result.json", json.dumps(r, ensure_ascii=False, indent=1))
+            write(self.s / "last.json", json.dumps(r, ensure_ascii=False))
+            if state != "DONE":
+                history(self, r, "NA", "")
+            notify("%s: %d回目が%s" % (self.name, n, "終わりました。次は評価です" if state == "DONE" else "止まりました"))
+
+        before = json.loads(read(self.s / "before.json") or "null")
+        if before is None:
+            stage("着手前のテスト")
+            code = self.verify(self.meta["base"], plan["TEST"], self.s / "before.txt", lang, env, minutes)
+            text = read(self.s / "before.txt")
+            if not plan["TEST"].startswith(".venv") and (code in (126, 127) or "No module named pytest" in text):
+                return end("ERROR", "テストのコマンドが、この版では動きません。実装役は動かしていません\n" + tail(text, 5))
+            before = {"exit": code, "fails": fails(text)}
+            write(self.s / "before.json", json.dumps(before, ensure_ascii=False))
+        r["before"] = before["exit"]
+
+        stage("実装中（%s）" % model)
+        guard, start = self.guard_sum(), self.head()
+        write(d / "settings.json", agy_settings(self, lang, env))
+        prompt, agy_env = PROMPT % (lang["used"] or "今の版"), dict(env)
+        agy_env.update({k: v for k, v in os.environ.items() if re.match("(GEMINI|GOOGLE|ANTIGRAVITY)_", k)})  # agy自身のログインに使うものは、agyにだけ渡す
+        if CONF["RUNNER"] == "agy":
+            cmd = ["agy", "--model", model, "--mode", "auto", "--sandbox", "--settings", d / "settings.json", "--print-timeout", CONF["AGY_MINUTES"] + "m",
+                   "--output-format", "json", "--log-file", d / "agy.log", "-p", prompt]
+        else:  # 自分で用意した実装役。今いるフォルダで実装し、終了コード0で終わるプログラム
+            cmd, agy_env = [CONF["RUNNER"]], dict(agy_env, MODEL=model, PROMPT=prompt, SETTINGS=str(d / "settings.json"))
+        code = self.limited([str(c) for c in cmd], self.wt, agy_env, d / "agy.txt", int(CONF["AGY_MINUTES"]) + 2) if shutil.which(cmd[0]) else 127
+        said = read(d / "agy.txt")
+        r["denied"] = denied(said)
+        stage("変更を確認中")
+        write(self.wt / ".git", self.meta["dotgit"])
+        if self.guard_sum() != guard:
+            return end("STOP", "実装中に、元のリポジトリのgitの設定かフックが変わりました。人が確かめてください: %s" % self.repo.common)
+        if self.g("symbolic-ref", "HEAD", ok=True) != "refs/heads/%s\n" % self.branch or self.g("merge-base", "--is-ancestor", start, "HEAD", ok=True) is None:
+            return end("STOP", "実装中に、ブランチが切り替わったか、前のコミットが消えました。人が確かめてください")
+        if self.head() != start:
+            self.g("reset", "-q", start)
+            r["notes"].append("実装役が自分でコミットしたので、取り込み直しました")
+        if code or (CONF["RUNNER"] == "agy" and not re.search(r'"status"\s*:\s*"SUCCESS"', said)):
+            return end("ERROR", "実装役が%s\n%s" % ("時間内に終わりませんでした" if code == 124 else "失敗しました（終了コード %d）" % code, tail(said, 8)))
+        if same_dir(self.s / "loop", self.wt / ".loop") is False:
+            r["notes"].append("実装役が .loop を変えたので、元に戻しました")
+        self.fill_loop()
+
+        self.g("reset", "-q")
+        self.g("add", "-A", "--", ".", ":(exclude).loop")
+        if self.g("diff", "--cached", "--quiet", "HEAD", ok=True) is not None:
+            return end("NOCHANGE", "コードの変更がありません。許可不足か、計画書の書き方を疑ってください" + "".join("\n飛ばした操作: " + x for x in r["denied"]))
+        gates = self.gates(plan)
+        self.g("commit", "-q", "--no-verify", "-m", "agy-loop: round %d (%s)" % (n, model))
+        r["commit"], base = self.head(), self.meta["base"]
+        write(d / "diff.patch", self.diff(base, "HEAD"))
+        stat = [x.split("\t") for x in self.diff("--numstat", base, "HEAD").splitlines()]
+        r["files"] = [x[2] for x in stat]
+        r["added"], r["deleted"] = (sum(int(x[i]) for x in stat if x[i].isdigit()) for i in (0, 1))
+        r["ignored"] = [x[3:] for x in lines0(self.g("status", "--porcelain", "-z", "--ignored", "--", ".", ":(exclude).loop")) if x.startswith("!!") and not re.search(r"(__pycache__|_cache|\.venv|\.DS_Store|\.pyc)/?$", x)]
+
+        reasons, r["ac"] = list(gates), {}
+        if not any(g.startswith("範囲外") for g in gates):
+            stage("テスト中")
+            code = self.verify(r["commit"], plan["TEST"], d / "test.txt", lang, env, minutes)
+            now = fails(read(d / "test.txt"))
+            new = [f for f in now if f not in before["fails"]]
+            r["test"] = code
+            if code and before["exit"] and now and not new:
+                r["notes"].append("テストの失敗は、着手前からあるものだけです: " + "、".join(now[:5]))
+            elif code:
+                reasons += ["テスト: " + f for f in new] or ["テスト"]
+            for a in plan["AC"]:
+                stage("基準 %s を確認中" % a["id"])
+                r["ac"][a["id"]] = self.verify(r["commit"], a["cmd"], d / (a["id"] + ".txt"), lang, env, minutes)
+                reasons += [a["id"]] if r["ac"][a["id"]] else []
+            stage("最後の確認中")
+            r["hidden"] = self.verify(r["commit"], "bash .eval/check.sh", d / "hidden.txt", lang, env, minutes, hidden=True)
+            reasons += ["検査"] if r["hidden"] else []
+        r["reasons"] = reasons
+        prev = self.rounds()
+        r["same"] = [x for x in reasons if prev and x in prev[-1]["reasons"]]
+        res = ["前回のテスト（終了コード %s）" % r.get("test"), tail(read(d / "test.txt"), 200)] + ["\n--- %s ---\n%s" % (k, tail(read(d / (k + ".txt")), 40)) for k in r["ac"]]
+        write(self.s / "loop/test-result.txt", "\n".join(list(gates) + res))
+        end("DONE")
+
+    def guard_sum(self):
+        c = self.repo.common
+        return hashlib.sha1("\0".join([read(c / "config")] + ["%s %s" % (p.name, read(p)) for p in sorted((c / "hooks").glob("*"))]).encode("utf-8", "surrogateescape")).hexdigest()
+
+    def gates(self, plan):
+        """機械の関門: 範囲の外、元からあるテストの変更、テストを飛ばす指定"""
+        bad, base = [], self.meta["base"]
+        had = any(is_test(f) for f in lines0(self.g("ls-tree", "-rz", "--name-only", base)))
+        x = lines0(self.diff("--cached", "--name-status", "-z", base))
+        for st, f in zip(x[::2], x[1::2]):
+            if f == PLEDGE or not matches(f, plan["PATHS"] + plan["EDIT"]):
+                bad.append("範囲外の変更: " + f)
+            if matches(f, plan["EDIT"]):
+                continue
+            if had and TEST_CONF.search(f):
+                bad.append("テストの動き方を変えるファイルの変更: " + f)
+            elif is_test(f) and st != "A":
+                bad.append("元からあるテストの%s: %s" % ("削除" if st == "D" else "変更", f))
+            if is_test(f) and any(l.startswith("+") and SKIP.search(l) for l in self.diff("--cached", "-U0", base, "--", ":(literal)" + f).splitlines()):
+                bad.append("テストを飛ばす指定の追加: " + f)
+        if re.search(r"^:\d+ (160000|120000) ", self.diff("--cached", "--raw", base), re.M):
+            bad.append("範囲外の変更: リンクか、入れ子のリポジトリ")
+        return bad
+
+    # ---- 見せる ----
+    def wait(self):
+        ms = os.environ.get("BASH_DEFAULT_TIMEOUT_MS", "")
+        limit = 86400 if sys.stdout.isatty() else min(540, (int(ms) if ms.isdigit() else 120000) / 1000 - 20)  # Claude Code の時間切れの手前で戻る
+        t0 = time.time()
+        while self.running():
+            if time.time() - t0 > limit:
+                print("まだ実行中です: %s。同じコマンドをもう一度打つと、続きを待ちます" % read(self.s / "stage"))
+                return 0
+            time.sleep(0.3)
+        return self.summary()
+
+    def summary(self):
+        r = self.last()
+        n = json.loads(read(self.s / "run.json") or '{"round": 0}')["round"]
+        if not r or r["round"] < n:
+            print("STATE: CRASHED（%s の途中で止まりました）\n%s" % (read(self.s / "stage"), tail(read(self.s / "worker.log"), 5)))
+            print("次: 同じ操作をもう一度で、やり直します")
+            return 1
+        if r["state"] != "DONE":
+            print("STATE: %s   %d回目（回数に数えません）\n%s" % (r["state"], n, r["note"]))
+            print("次: %s" % ("人が確かめます" if r["state"] == "STOP" else "原因を直して、同じ操作をもう一度"))
+            return 1
+        d, ok = self.s / ("round-%d" % n), lambda c: "OK" if c == 0 else "NG（%s）" % ("時間切れ" if c == 124 else "終了コード %s" % c)
+        print("STATE: DONE   %d回目（上限 %s）   関門: %s" % (n, CONF["MAX_ROUND"], "NG" if r["reasons"] else "OK"))
+        print("COMMIT: %s\nモデル: %s   版: %s   %d秒" % (r["commit"], r["model"], r["lang"], r["sec"]))
+        print("変更: %dファイル +%d -%d  %s" % (len(r["files"]), r["added"], r["deleted"], "、".join(r["files"][:8])))
+        if "test" in r:
+            print("テスト: %s（着手前 %s）   %s   検査: %s" % (ok(r["test"]), ok(r["before"]), "   ".join("%s: %s" % (k, ok(v)) for k, v in r["ac"].items()), ok(r["hidden"])))
+        for k, v in (("落ちた理由", r["reasons"]), ("飛ばした操作", r["denied"]), ("コミットに入っていないファイル", r["ignored"]), ("知らせ", r["notes"])):
+            if v:
+                print("%s:\n%s" % (k, "\n".join("  - " + x[:200] for x in v[:8])))
+        for k in [k for k, v in r["ac"].items() if v] + (["test"] if r.get("test") else []) + (["hidden"] if r.get("hidden") else []):
+            print("--- %s の末尾 ---\n%s" % (k, tail(read(d / (k + ".txt")), 8, 900)))
+        patch = read(d / "diff.patch")
+        if len(patch.encode("utf-8", "surrogateescape")) <= 6000:
+            print("--- 差分 ---\n" + patch)
+        else:
+            print("差分は長いので、全文は: %s show %s" % (CMD, self.name))
+        if r["same"]:
+            print("次: 同じ理由で2回続けて落ちました（%s）。ここで止めて、人に返します" % "、".join(r["same"][:3]))
+        elif r["reasons"] and n >= int(CONF["MAX_ROUND"]):
+            print("次: 往復の上限です。人に返します")
+        else:
+            print("次: Claudeが評価します")
+        return 0
+
+    def sweep(self):
+        """途中で止まったときに残った、使い捨ての場所を消す"""
+        for d in (WORK / self.repo.id).glob(".verify-%s-*" % self.name):
+            shutil.rmtree(d, ignore_errors=True)
+
+    def close(self, tag):
+        """作業コピーを消し、記録を「終わったもの」にする"""
+        self.sweep()
+        if self.wt.exists():
+            self.repo.git("worktree", "remove", "--force", self.wt)
+        to = self.s.with_name("%s.done-%s-%s" % (self.name, time.strftime("%Y%m%d-%H%M%S"), tag))
+        self.s.rename(to)
+        return to
+
+
+def kill(pid):
+    for s in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, s)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.3)
+
+def tail(text, n, chars=4000):
+    return "\n".join(x[:500] for x in text.strip().splitlines()[-n:])[-chars:]
+
+def norm(text):
+    return hashlib.sha1(text.strip().encode("utf-8", "surrogateescape")).hexdigest()
+
+def same_dir(a, b):
+    tree = lambda d: {str(p.relative_to(d)): p.read_bytes() for p in Path(d).rglob("*") if p.is_file() and p.name != ".DS_Store"}
+    return not Path(b).is_symlink() and Path(b).is_dir() and tree(a) == tree(b)
+
+def fails(text):
+    """落ちたテストの名前（pytest、unittest、testthat）。同じ理由かどうかを、これで見分ける"""
+    pats = (r"^(?:FAILED|ERROR) (\S+::\S+|\S+\.py)", r"^(?:FAIL|ERROR): (\S+ \(\S+\))", r"^[─ ]*(?:Failure|Error) \('?([^)']+?)(?::\d+)*'?\)", r"^(?:Failure|Error) \((test[^:)]+)[^)]*\): .*$")
+    return list(dict.fromkeys(m for p in pats for m in re.findall(p, text, re.M)))
+
+def denied(said):
+    """許可がなくて飛ばした操作"""
+    x = re.findall(r"BLOCKED: [^\"\\\n]*", said) + [l for l in said.splitlines() if re.search(r"auto-denied|cannot prompt for|permission denied by", l, re.I)]
+    m = re.search(r'"denied_actions"\s*:\s*(\[[^\]]+\])', said)
+    return list(dict.fromkeys(i.strip()[:300] for i in x + ([m[1]] if m else [])))[:20]
+
+is_test = re.compile(r"(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)test-[^/]*\.[rR]$|\.(test|spec)\.[jt]sx?$").search
+TEST_CONF = re.compile(r"(^|/)(conftest\.py|\.?pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|\.Rprofile|(helper|setup|teardown)[^/]*\.[rR]|(jest|vitest)\.config\.[^/]*)$")
+SKIP = re.compile(r"pytest\.(mark\.)?(skip|skipif|xfail|importorskip)|unittest\.(skip|expectedFailure)|skipTest\(|(^|[^\w.])skip(_on_[a-z]+|_if|_if_not|_if_offline)?\(")
+FOUND = re.compile(r"^\s*(?:[-*]|\d+\.)\s*\**\[\s*(高|中|低)([^\]]*)\]", re.M)
+
+def history(t, r, verdict, review):
+    """成績の表。1行が実装1回"""
+    n = lambda k: len([1 for x in FOUND.findall(review) if x[0] == k])
+    row = {"repo": t.repo.top.name, "task": t.name, "round": r["round"], "started": r["started"], "model": r["model"], "state": r["state"], "verdict": verdict,
+           "machine": "NA" if "reasons" not in r else "NG" if r["reasons"] else "OK", "high": n("高"), "mid": n("中"), "low": n("低"), "sec": r["sec"],
+           "files": len(r.get("files", [])), "added": r.get("added", "NA"), "deleted": r.get("deleted", "NA"), "lang": r["lang"], "version": VERSION}
+    new = not HISTORY.exists()
+    with open(HISTORY, "a", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, row, lineterminator="\n")
+        w.writeheader() if new else None
+        w.writerow(row)
+
+
+# ---------- 操作 ----------
+def stdin_text(opt):
+    """渡された文。渡されていなければ None（つながったままの空の入力では、待ち続けない）"""
+    if sys.stdin is None or sys.stdin.closed or sys.stdin.isatty() or not select.select([sys.stdin], [], [], 5)[0]:
+        return None
+    raw = sys.stdin.buffer.read()
+    if opt.get("--sum") and raw and out(["cksum"], stdin=raw.decode("utf-8", "surrogateescape"))[1].split()[0] != opt["--sum"]:
+        raise Stop("受け取った文が、送った文と違います（cksum が %s ではない）。1字も変えずに、もう一度送ってください。何も始めていません" % opt["--sum"])
+    return raw.decode("utf-8", "surrogateescape") if raw.strip() else None
+
+def cmd_go(name, **opt):
+    t = Task(Repo(), name)
+    text = stdin_text(opt)
+    if not t.meta:
+        draft = read(t.s / "draft")
+        if text is None:
+            raise Stop("計画書を渡してください。型は %s check に出ます" % CMD, 2)
+        if opt.get("--more"):
+            write(t.s / "draft", draft + text)
+            print("受け取りました（合わせて %d字）。続きを送ってください" % len(draft + text))
+            return 0
+        try:
+            t.create(draft + text)
+            t.save(tail=norm(text))  # 分けて送った最後の1つだけが、打ち直されることもある
+        except Stop:
+            (t.s / "draft").unlink() if draft else None  # 分けて送る途中の文は、最初から送り直してもらう
+            raise
+        t.start(1)
+    elif text is not None and norm(text) not in (t.meta["sum"], t.meta["tail"]):
+        raise Stop("作業 %s はもう始まっています。計画を変えるなら、%s stop %s のあとで" % (name, CMD, name))
+    elif not t.running() and not t.rounds():
+        t.start(1)
+    return t.wait()
+
+def review_of(t, text, need):
+    """評価の文を確かめる。COMMIT は、最後の回のものだけ"""
+    r = t.rounds()[-1]
+    m = re.search(r"^COMMIT: *([0-9a-f]{40})\s*$", text, re.M)
+    if not m or m[1] != r["commit"]:
+        raise Stop("評価したコミットが、最後の回と違います（最後の回は COMMIT: %s）" % r["commit"])
+    if LEAK.search(text):
+        raise Stop("実装役に見せない検査に触れています。症状と、直すべき性質だけを書いてください")
+    serious = [x for x in FOUND.findall(text) if x[0] in "高中"]
+    if need != bool(serious):
+        raise Stop("高か中の指摘がありません。合格なら done を使います" if need else "高か中の指摘が残っているので、合格にできません。fix を使います")
+    return r
+
+def cmd_fix(name, **opt):
+    t = Task(Repo(), name)
+    if not t.meta or not t.rounds():
+        raise Stop("評価できる回がまだありません。先に go を", 2)
+    text = stdin_text(opt)
+    n = len(t.rounds())
+    if t.running():
+        return t.wait()
+    waiting = read(t.s / ("round-%d/review.md" % n))  # この回の評価は渡し済みで、次の回が止まっていた
+    if not waiting:
+        if text is None or (n > 1 and norm(text) == norm(read(t.s / ("round-%d/review.md" % (n - 1))))):
+            return t.summary()  # 同じコマンドの打ち直し
+        r = review_of(t, text, True)
+        write(t.s / ("round-%d/fail.md" % n), text)
+        if n >= int(CONF["MAX_ROUND"]):
+            raise Stop("往復の上限（%s回）です。人に返します。計画を分けるか、モデルを替えるか、人が直すかを決めてください" % CONF["MAX_ROUND"], 3)
+        again = r["same"] or [x for x in FOUND.findall(text) if "再" in x[1]]
+        if again and not opt.get("--again"):
+            raise Stop("同じ理由で2回続けて落ちました%s。人に返します。人が「続けて」と言ったら --again を付けます"
+                       % ("（%s）" % "、".join(r["same"][:3]) if r["same"] else ""), 3)
+        write(t.s / ("round-%d/review.md" % n), text)
+        write(t.s / "loop/review.md", text)
+        history(t, r, "FAIL", text)
+    t.start(n + 1)
+    return t.wait()
+
+def cmd_done(name, **opt):
+    repo = Repo()
+    t = Task(repo, name)
+    if t.meta:
+        if t.running() or not t.rounds():
+            raise Stop("まだ評価できる回がありません")
+        text = stdin_text(opt)
+        if text is None:
+            raise Stop("評価を渡してください（COMMIT: の行が要ります）", 2)
+        r = review_of(t, text, False)
+        if r["reasons"]:
+            raise Stop("関門が通っていないので、合格にできません: " + "、".join(r["reasons"][:5]))
+        if t.head() != r["commit"]:
+            raise Stop("作業ブランチが、評価したコミットから動いています")
+        t.keep_leftover("作業コピー")
+        doc = "docs/agy-loop/%s.md" % name
+        write(t.wt / doc, "# %s の記録\n\n- 日付: %s\n- 実装: %s、%d回目\n- 確かめた版: %s\n- 評価したコミット: %s\n- 持ち主と引き継ぎ: [%s](../../%s)\n\n## 基準の確認\n\n%s\n\n## 評価\n\n%s\n\n## 計画\n\n%s\n"
+              % (name, time.strftime("%Y-%m-%d"), r["model"], r["round"], r["lang"], r["commit"], PLEDGE, PLEDGE,
+                 "\n".join("- %s: %s（通過）" % (a["id"], a["want"]) for a in t.plan["AC"]),
+                 re.sub(r"^COMMIT:.*\n?", "", text, flags=re.M).strip() or "指摘なし", t.files["plan"].strip()))
+        t.g("add", "-f", "--", doc)
+        t.g("commit", "-q", "--no-verify", "-m", "docs: %s の計画と結果" % name)
+        write(t.s / "pass.md", text)
+        history(t, r, "PASS", text)
+        t.s = t.close("pass")
+        print("合格にしました。記録: %s（%s に入れました）" % (doc, t.branch))
+    else:
+        old = sorted((RECORDS / repo.id).glob(name + ".done-*-pass"))
+        if not old or not repo.git("show-ref", "--verify", "refs/heads/" + t.branch, ok=True):
+            raise Stop("合格済みの作業 %s が見つかりません" % name)
+        t.s = old[-1]
+        t.meta = json.loads(read(t.s / "task.json"))
+    if opt.get("--merge"):
+        return merge(t)
+    print("マージは人の作業です。入れるなら、このどちらか:\n  %s done %s --merge      合わせてテストしてから入れる\n  git merge --no-ff %s" % (CMD, name, t.branch))
+    return 0
+
+def merge(t):
+    """使い捨ての場所で合わせてテストし、通ったときだけ今のブランチに入れる"""
+    top, plan = t.repo.git, t.plan
+    target = (top("symbolic-ref", "--short", "HEAD", ok=True) or "").strip()
+    if not target or target.startswith("work/"):
+        raise Stop("今のブランチ（%s）には入れません。入れたいブランチに切り替えてください" % (target or "なし"))
+    if any(not x.startswith("??") for x in top("status", "--porcelain").splitlines()):
+        raise Stop("元のリポジトリにコミットしていない変更があるので、まだマージしていません。コミットしてから、もう一度 done %s --merge を" % t.name)
+    was, sha, lang = top("rev-parse", "HEAD").strip(), top("rev-parse", t.branch).strip(), lang_setup(plan["LANG"])
+    code = t.verify(was, plan["TEST"], t.s / "merge.txt", lang, quiet_env(lang), plan["MINUTES"] or CONF["TEST_MINUTES"], merge=sha)
+    known = json.loads(read(t.s / "before.json"))["fails"]
+    now = fails(read(t.s / "merge.txt"))
+    if code is None:
+        raise Stop("%s が先に進んでいて、そのままでは合わさりません。何も変えていません" % target)
+    if code and not (now and not [f for f in now if f not in known]):
+        raise Stop("%s と合わせるとテストが落ちます。何も変えていません\n%s" % (target, tail(read(t.s / "merge.txt"), 15)))
+    if top("merge", "-q", "--no-ff", "--no-edit", t.branch, ok=True) is None:
+        top("merge", "--abort", ok=True)
+        raise Stop("マージできませんでした。元のままです")
+    top("branch", "-q", "-d", t.branch)
+    print("%s に入れました: %s（合わせたテストも通過）。pushはしていません\n元に戻すなら: git reset --hard %s" % (target, top("rev-parse", "--short", "HEAD").strip(), was[:10]))
+    return 0
+
+def cmd_stop(name, **opt):
+    t = Task(Repo(), name)
+    if not t.meta:
+        if (t.s / "draft").exists():
+            shutil.rmtree(t.s)
+            print("送りかけの計画を消しました")
+            return 0
+        raise Stop("作業 %s はありません" % name)
+    for f in ("run.json", "child.json"):
+        r = json.loads(read(t.s / f) or "{}")
+        if r and r["start"] and ps_start(r["pid"]) == r["start"]:
+            kill(r["pid"])
+    if t.wt.exists():
+        write(t.wt / ".git", t.meta["dotgit"])
+        t.keep_leftover("作業コピー")
+        write(t.s / "changes.patch", t.diff("--binary", t.meta["base"], "HEAD"))
+        if t.rounds() and not read(t.s / ("round-%d/review.md" % len(t.rounds()))):
+            history(t, t.rounds()[-1], "NA", "")
+    to = t.close("stop")
+    t.repo.git("branch", "-q", "-D", t.branch, ok=True)
+    print("やめました。変更の控えと記録: %s" % to)
+    return 0
+
+def cmd_show(name, **opt):
+    t = Task(Repo(), name)
+    if not t.meta or not t.rounds():
+        raise Stop("見られる回がまだありません")
+    d = t.s / ("round-%d" % len(t.rounds()))
+    parts = [("着手前のテスト", t.s / "before.txt"), ("テスト", d / "test.txt")] + [(p.stem, p) for p in sorted(d.glob("AC-*.txt"))] + [("検査", d / "hidden.txt"), ("差分", d / "diff.patch")]
+    pages, size = [[]], 0
+    for line in "\n".join("===== %s =====\n%s" % (k, read(p).rstrip("\n")) for k, p in parts if p.exists()).splitlines():
+        b = len(line.encode("utf-8", "surrogateescape")) + 1
+        if size and size + b > PAGE:
+            pages.append([])
+            size = 0
+        pages[-1].append(line)
+        size += b
+    n = int(opt.get("--page") or 1)
+    if not 1 <= n <= len(pages):
+        raise Stop("%dページ目はありません（全部で%dページ）" % (n, len(pages)), 2)
+    print("\n".join(pages[n - 1]))
+    print("===== %d/%dページ。%s =====" % (n, len(pages), "ここまで" if n == len(pages) else "続き: %s show %s --page %d" % (CMD, name, n + 1)))
+    return 0
+
+def cmd_status(**opt):
+    rows = 0
+    for p in sorted(RECORDS.glob("*/*/task.json")):
+        m = json.loads(read(p))
+        if ".done-" in p.parent.name:
+            continue
+        rows += 1
+        if not Path(m["repo"], ".git").exists():
+            print("■ %s  元のリポジトリがもうありません: %s\n    記録: %s" % (m["name"], m["repo"], p.parent))
+            continue
+        here = os.getcwd()
+        os.chdir(m["repo"])
+        t = Task(Repo(), m["name"])
+        os.chdir(here)
+        r, n = t.last(), len(t.rounds())
+        turn = ("実装役（%s）" % read(t.s / "stage") if t.running() else "Claude: 止まっています。原因を直して、同じ操作をもう一度" if not r or r["state"] != "DONE"
+                else "人: 同じ理由で2回続けて落ちました" if r["same"] else "人: 往復の上限です" if r["reasons"] and n >= int(CONF["MAX_ROUND"]) else "Claude: %d回目を評価" % n)
+        print("■ %s（%s）  %d回\n    次: %s\n    場所: %s" % (m["name"], Path(m["repo"]).name, n, turn, m["repo"]))
+    print("" if rows else "作業中のものはありません", end="" if rows else "\n")
+    print("成績の表: %s（Rで read.csv できます）\n設定: %s（名前=値。使えるのは %s）" % (HISTORY, SHARE / "config", "、".join("%s=%s" % x for x in CONF.items())))
+    return 0
+
+def cmd_check(kind="", **opt):
+    repo = Repo()
+    top, files = repo.git, lines0(repo.git("ls-files", "-z"))
+    print("場所: %s   ブランチ: %s   最後のコミット: %s" % (repo.top, (top("symbolic-ref", "--short", "HEAD", ok=True) or "なし").strip(), (top("log", "-1", "--format=%h %s", ok=True) or "まだありません").strip()))
+    stops = [] if repo.ai_ok() else ["AIに渡してよいという記録がありません → 人が端末で %s init" % CMD]
+    found = repo.suspects()
+    stops += ["患者データか社外秘かもしれないファイル\n" + show_suspects(found)] if found else []
+    code, models = out(["agy", "models"])
+    stops += ["agy が使えません（agy login か agy update を）: " + tail(models, 2)] if code else []
+    stops += ["モデル %s が agy models にありません → %s" % (m, SHARE / "config") for m in (CONF["MODEL_FIRST"], CONF["MODEL_RETRY"]) if not code and m not in models.split()]
+    notes = ["コミットしていない変更 %d件（作業コピーには入りません）: %s" % (len(d), "、".join(x[3:] for x in d[:8])) for d in [top("status", "--porcelain").splitlines()] if d]
+    notes += ["テストの囲い（sandbox-exec）がありません"] if not shutil.which("sandbox-exec") else []
+    for title, xs in (("止まる理由", stops), ("知らせ", notes)):
+        print("\n%s: %s" % (title, "なし" if not xs else ""))
+        for x in xs:
+            print("- " + x)
+    exts = {k: [f for f in files if f.lower().endswith(v)] for k, v in (("python", ".py"), ("r", (".r", ".rmd", ".qmd")), ("stan", ".stan"))}
+    kind = kind or ("stan" if exts["stan"] else "r" if len(exts["r"]) > len(exts["python"]) else "python")
+    if kind not in exts:
+        raise Stop("型は python、r、stan です: " + kind, 2)
+    tests = [f for f in files if is_test(f)]
+    print("\nファイル: %d本（テスト %d本）%s" % (len(files), len(tests), "" if any(exts.values()) else "。コードがまだないので、最初の計画は土台づくり（構成、AGENTS.md、テスト1本以上）"))
+    print("\n".join("  " + f for f in files[:40]) + ("\n  …" if len(files) > 40 else ""))
+    print("言語の版: 今は %s   使える版: %s" % (lang_setup("今の版")["used"], "   ".join("%s %s" % (n, "、".join(v)) for n, v in ((n, lang_found(n)) for n in ("Python", "R", "CmdStan")) if v)))
+    print("\n----- 計画書の型（%s） -----\n%s" % (kind, read(KIT / "templates" / (kind + ".md"))))
+    return 1 if stops else 0
+
+def ask(q, yes=False):
+    try:
+        a = input(q + (" [y/N] " if yes else "\n> ")).strip()
+    except EOFError:
+        raise Stop("途中で終わりました。何も書いていません")
+    return a.lower() in ("y", "yes", "はい") if yes else a or ask(q)
+
+def cmd_init(**opt):
+    if git("rev-parse", "--git-dir", ok=True) is None:
+        if Path.cwd().resolve() in (HOME, Path("/")):
+            raise Stop("ホームの直下では使えません。プロジェクトのフォルダに移ってから、もう一度どうぞ")
+        if sys.stdin.isatty() and not ask("ここ（%s）はまだgitのリポジトリではありません。作りますか？" % Path.cwd(), True):
+            raise Stop("何もしていません")
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+    repo = Repo()
+    old, tty = read(repo.top / PLEDGE), sys.stdin.isatty()
+    if old and not re.search(r"^AI_OK:", old, re.M):
+        raise Stop("%s という別のファイルがもうあります。名前を変えてから、もう一度どうぞ" % PLEDGE)
+    val = {k: opt.get(o) or (repo.pledge(k, False) if opt.get("--data-ok") or not tty else "") for k, o in (("OWNER", "--owner"), ("AI_OK", "--ai-ok"), ("AI_OK_BASIS", "--basis"), ("SUCCESSOR", "--successor"))}
+    norm_ok = lambda a: {"yes": "yes", "y": "yes", "はい": "yes", "no": "no", "n": "no", "いいえ": "no", "unknown": "unknown", "わからない": "unknown", "": ""}.get(a.lower())
+    val["AI_OK"] = norm_ok(val["AI_OK"])
+    if val["AI_OK"] is None or any("\n" in (v or "") for v in val.values()):
+        raise Stop("--ai-ok は yes / no / unknown のどれかです。答えは1行で書いてください", 2)
+    if tty:
+        val["OWNER"] = val["OWNER"] or ask("1. このコードは誰のものですか？（会社、大学、研究班、自分など。公開するなら名前ではなく役割で）")
+        while not val["AI_OK"]:
+            val["AI_OK"] = norm_ok(ask("2. 中身を社外のAI（agyとClaude）に渡してよいと、確かめましたか？ はい / いいえ / わからない\n   仕事や共同研究のものなら、会社や相手の許可が要ります。「学習に使わない」設定は、許可の代わりになりません。"))
+        if val["AI_OK"] == "yes":
+            val["AI_OK_BASIS"] = val["AI_OK_BASIS"] or ask("   誰が、いつ許可しましたか？（自分だけのものなら「自分」）")
+        val["SUCCESSOR"] = val["SUCCESSOR"] or ask("3. あなたがいなくなったら、誰が引き継ぎますか？（決まっていなければ「未定」）")
+    if not (val["OWNER"] and val["AI_OK"] and val["SUCCESSOR"]) or (val["AI_OK"] == "yes" and not val["AI_OK_BASIS"]):
+        raise Stop("答えが足りません。人に聞いてください（代わりに決めない）\n" + HELP["init"], 2)
+    allow, known = repo.data_ok(), [f for v in repo.suspects().values() for f in v]
+    for f in opt.get("--data-ok") or []:
+        if f not in known and f not in allow:
+            raise Stop("データらしいファイルの一覧にありません: %s（リポジトリの一番上から見た場所で、1つずつ書きます）" % f)
+        allow += [f] if f not in allow else []
+    write(repo.top / PLEDGE, "# このリポジトリの約束\n\n作り始めるときに決めたことの記録です。変わったら `agy-loop init` で書き直します。\n\nOWNER: %(OWNER)s\nAI_OK: %(AI_OK)s\nAI_OK_BASIS: %(AI_OK_BASIS)s\nSUCCESSOR: %(SUCCESSOR)s\n" % val
+          + "DATE: %s\n\n合成データか公開データだと、人が確かめたファイル:\n\nDATA_ALLOW:\n%s" % (time.strftime("%Y-%m-%d"), "".join("- %s\n" % f for f in allow)))
+    repo.git("add", "-f", "--", PLEDGE)
+    if repo.git("diff", "--cached", "--quiet", "--", PLEDGE, ok=True) is None:
+        repo.git("commit", "-q", "-m", "docs: 持ち主、AIの利用、引き継ぎの約束", "--", PLEDGE)
+    print("%s に書いてコミットしました（AI_OK: %s）%s" % (PLEDGE, val["AI_OK"], "" if val["AI_OK"] == "yes" else "。「はい」になるまで、agyは動きません"))
+    return 0
+
+def cmd_hands(name="", **opt):
+    repo, tty = Repo(), sys.stdin.isatty()
+    os.chdir(repo.top)
+    mode = opt.get("--mode") or "auto"
+    if mode not in ("auto", "dontAsk"):
+        raise Stop("--mode は auto か dontAsk です", 2)
+    me = [CMD, str(HOME / ".local/bin/agy-loop")]
+    s = {"model": "haiku", "env": {"BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "600000"}, "permissions": {
+        "allow": ["Bash(%s *)" % m for m in me],
+        "deny": ["Bash(%s *)" % c for c in ["git push", "git reset --hard", "git clean", "sudo", "ssh", "agy"] + ["%s %s" % (m, c) for m in me for c in ("init", "hands", "install", "uninstall")]]
+                + ["Read(~/%s)" % p for p in (".ssh/**", ".aws/**", ".config/gh/**", ".netrc")]}}
+    f = STATE / "hands.json"
+    write(f, json.dumps(s, ensure_ascii=False, indent=1))
+    cmd = ["claude", "remote-control", "--name", name or repo.top.name, "--spawn", "same-dir", "--permission-mode", mode, "--settings", str(f)]
+    if opt.get("--print"):
+        print(" ".join(map(shlex.quote, cmd)) + "\n" + read(f))
+        return 0
+    if not repo.ai_ok():
+        if not tty:
+            raise Stop("人が端末で打ってください（初めに、約束の質問があります）")
+        print("始める前に、このリポジトリのことを3つだけ決めます。聞くのは最初の1回だけです。\n")
+        cmd_init()
+    found = repo.suspects()
+    if found:
+        print("\n" + show_suspects(found))
+        if not tty or not ask("全部、合成データか公開データですか？（患者データ、個人情報、社外秘はない）", True):
+            raise Stop("本物のデータが混ざっているかもしれないので、始めません")
+        cmd_init(**{"--data-ok": [x for v in found.values() for x in v]})
+    v = re.match(r"(\d+)\.(\d+)\.(\d+)", out(["claude", "--version"])[1])
+    if not v or tuple(map(int, v.groups())) < (2, 1, 321):
+        raise Stop("Claude Code が見つからないか、古すぎます（2.1.321 以上）。claude update のあとで、もう一度どうぞ")
+    print("\n次に出るURLをブラウザか携帯で開き、「待機」と送ってください。\nこの画面には文字を打てません。閉じずに置いておきます。\n", flush=True)
+    os.execvp(cmd[0], cmd)
+
+def cmd_practice(where="agy-loop-practice", **opt):
+    d = Path(where).resolve()
+    up = next(p for p in d.parents if p.exists())
+    if d.exists() or git("rev-parse", "--git-dir", cwd=up, ok=True) is not None:
+        raise Stop("もうあるか、ほかのリポジトリの中です。別の場所で実行してください: %s" % d)
+    shutil.copytree(KIT / "practice", d)
+    os.chdir(d)
+    cmd_init(**{"--owner": "練習", "--ai-ok": "yes", "--basis": "作り物なので許可は不要", "--successor": "不要"})
+    git("add", "-A")
+    git("commit", "-q", "-m", "練習課題の出発点")
+    print("練習用のリポジトリを作りました: %s\n次: cd %s && %s hands" % (d, shlex.quote(str(d)), CMD))
+    return 0
+
+
+# ---------- 入れる・外す ----------
+def kit_files():
+    """置く場所 → 元のファイル"""
+    src = Path(__file__).resolve().parent.parent
+    r = {BIN: Path(__file__).resolve()}
+    r.update({SHARE / p.relative_to(src): p for d in ("templates", "checks", "practice") for p in sorted((src / d).rglob("*")) if p.is_file() and p.name not in (".DS_Store",) and "__pycache__" not in p.parts})
+    return r
+
+def ours(p):
+    return p.is_file() and not p.is_symlink() and (p.parent != BIN.parent or re.match(r"# %s : " % re.escape(p.name), (read(p).splitlines() + ["", ""])[1]) is not None)
+
+def cmd_install(**opt):
+    new = kit_files()
+    old = [Path(x) for x in read(SHARE / "installed.txt").splitlines()] + [BIN.with_name(n) for n in ("agy-round", "agy-check", "agy-loop.sh")]
+    gone = sorted({p for p in old if p not in new and ours(p) and (SHARE in p.parents or p.parent in (BIN.parent, HOME / ".claude/agents"))})
+    if any((p.is_symlink() or p.exists()) and not ours(p) for p in new):
+        raise Stop("同じ名前の、別のファイルがあります: %s（何も変えていません）" % next(p for p in new if p.exists() and not ours(p)))
+    active = [p.parent for p in RECORDS.glob("*/*/base") if ".done-" not in p.parent.name and Path(read(p.parent / "worktree").strip() or "/nai").is_dir()]
+    if active:
+        raise Stop("前の版で始めた作業が残っています。前の版で終わらせるか、agy-loop abandon 作業名 でやめてから、入れ替えてください: " + "、".join(p.name for p in active))
+    change = [p for p, s in new.items() if not p.exists() or p.read_bytes() != s.read_bytes()]
+    if opt.get("--dry-run"):
+        print("\n".join(["%s %s" % ("置き換え" if p.exists() else "新規    ", p) for p in change] + ["片づける %s（前の版のもの）" % p for p in gone]))
+    if opt.get("--dry-run") or not (change or gone):
+        print("（見るだけなので、何も変えていません）" if change or gone else "すべて最新です（%s）" % VERSION)
+        return 0
+    back = STATE / "backup" / time.strftime("%Y%m%d-%H%M%S")
+    STATE.mkdir(parents=True, exist_ok=True)
+    STATE.chmod(0o700)
+    keep = [p for p in change + gone if p.exists()]
+    if HISTORY.exists() and not read(HISTORY).startswith("repo,task,round,started"):  # 3.x の表は形が違うので、控えに移す
+        keep.append(HISTORY)
+        gone.append(HISTORY)
+    conf = SHARE / "config"
+    if re.search(r"^(RUNNER_LIMIT_MIN|TEST_LIMIT_MIN)=", read(conf), re.M):  # 3.x の名前を読み替える
+        keep.append(conf)
+    for p in keep:
+        to = back / p.relative_to(HOME)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, to)
+    if conf in keep:
+        write(conf, read(conf).replace("RUNNER_LIMIT_MIN=", "AGY_MINUTES=").replace("TEST_LIMIT_MIN=", "TEST_MINUTES="))
+    if (SHARE / "rules/allow.local.txt").exists() and not (SHARE / "allow.local.txt").exists():
+        (SHARE / "rules/allow.local.txt").rename(SHARE / "allow.local.txt")
+    for p in change:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".new")
+        tmp.write_bytes(new[p].read_bytes())  # 中身だけ写す（ダウンロードの印が付いたままだと、macOSが止めることがある）
+        tmp.chmod(0o755 if p == BIN else 0o644)
+        tmp.replace(p)
+    for p in gone:
+        p.unlink()
+    write(SHARE / "installed.txt", "".join("%s\n" % p for p in new))
+    prune(SHARE)
+    print("入りました（%s）。入れたもの %d個、片づけた前の版のもの %d個%s\n次: 使うリポジトリのフォルダで %s hands" % (VERSION, len(change), len(gone), "。前のファイルの控え: %s" % back if keep else "", CMD))
+    return 0
+
+def prune(root):
+    for d, _, _ in sorted(os.walk(root), reverse=True):
+        if not os.listdir(d):
+            os.rmdir(d)
+
+def cmd_uninstall(**opt):
+    files = [Path(x) for x in read(SHARE / "installed.txt").splitlines() if Path(x).exists()]
+    if not files:
+        raise Stop("導入の記録がないので、何を消してよいかわかりません")
+    active = [p.parent.name for p in RECORDS.glob("*/*/task.json") if ".done-" not in p.parent.name]
+    if active:
+        raise Stop("まだ片づけていない作業があります。先に done か stop を: " + "、".join(active))
+    print("消すもの:\n" + "\n".join("  %s" % p for p in files + ([SHARE, STATE] if opt.get("--purge") else [])))
+    if opt.get("--dry-run"):
+        return 0
+    if not sys.stdin.isatty() or not ask("消してよいですか？%s" % ("記録と設定は元に戻せません。" if opt.get("--purge") else "記録と自分の設定は残します。"), True):
+        raise Stop("何も消していません（人が端末で答えてください）")
+    for p in files + [SHARE / "installed.txt"]:
+        p.unlink()
+    if opt.get("--purge"):
+        shutil.rmtree(SHARE, ignore_errors=True)
+        shutil.rmtree(STATE, ignore_errors=True)
+    elif SHARE.exists():
+        prune(SHARE)
+    print("消しました。Skillは、入れたときの方法で外してください")
+    return 0
+
+
+# ---------- 入口 ----------
+#        操作: (名前がいるか, 値のない指定, 値のある指定)
+SPEC = {"go": (1, ("--more",), ("--sum",)), "fix": (1, ("--again",), ("--sum",)), "done": (1, ("--merge",), ("--sum",)), "stop": (1, (), ()), "show": (1, (), ("--page",)),
+        "status": (0, (), ()), "check": (-1, (), ()), "hands": (-1, ("--print",), ("--mode",)), "practice": (-1, (), ()), "install": (0, ("--dry-run",), ()),
+        "init": (0, (), ("--owner", "--ai-ok", "--basis", "--successor", "--data-ok")), "uninstall": (0, ("--dry-run", "--purge"), ())}
+
+def main(argv):
+    op = argv[0] if argv else "status"
+    if op in ("-V", "--version", "version"):
+        print("agy-loop " + VERSION)
+        return 0
+    if op in ("-h", "--help", "help"):
+        op, argv = "", ["", "--help"] if len(argv) < 2 else [argv[1], "--help"]
+        op = argv[0]
+    if op not in HELP:
+        raise Stop("「%s」という操作はありません。一覧: agy-loop --help" % op, 2)
+    if {"-h", "--help"} & set(argv[1:]):
+        print(HELP[op], end="")
+        return 0
+    need, flags, takes = SPEC[op]
+    names, opt, rest = [], {}, argv[1:]
+    while rest:
+        a = rest.pop(0)
+        if a == "--data-ok" and a in takes:
+            opt[a], rest = rest, []
+        elif a in flags:
+            opt[a] = True
+        elif a in takes and rest:
+            opt[a] = rest.pop(0)
+        elif a.startswith("-") or len(names) >= abs(need):
+            raise Stop("知らない指定です: %s\n%s" % (a, HELP[op]), 2)
+        else:
+            names.append(a)
+    if len(names) < need:
+        raise Stop("作業名を付けてください\n" + HELP[op], 2)
+    if opt.get("--page") and not opt["--page"].isdigit():
+        raise Stop("--page は数字です", 2)
+    load_conf()
+    return globals()["cmd_" + op](*names, **opt)
+
+def worker(s, n):
+    load_conf()
+    m = json.loads(read(Path(s) / "task.json"))
+    os.chdir(m["repo"])
+    if shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])  # 途中でMacを眠らせない
+    Task(Repo(), m["name"]).work(int(n))
+
+if __name__ == "__main__":
+    for f in (sys.stdout, sys.stderr):
+        f.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        if sys.argv[1:2] == ["__work"]:
+            sys.exit(worker(*sys.argv[2:4]))
+        sys.exit(main(sys.argv[1:]))
+    except Stop as e:
+        print("止めました: %s" % e)
+        sys.exit(e.code)
+    except KeyboardInterrupt:
+        sys.exit(130)

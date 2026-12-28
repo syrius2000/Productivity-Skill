@@ -23,7 +23,7 @@ AI コーディングエージェント（Antigravity, Cursor, Claude Code, Code
 ```text
 .
 ├── .agents/
-│   └── skills/                  # エージェントスキル格納フォルダ (14 Skills)
+│   └── skills/                  # エージェントスキル格納フォルダ (15 Skills)
 │       ├── artifacts-archiver/       # ドキュメント自動アーカイブ
 │       ├── code-understanding-pro/   # コード理解・親ルーター (v2.4.0-ja)
 │       ├── code-understanding-pyramid/# 5段階理解ピラミッド (v3.0.0)
@@ -36,6 +36,7 @@ AI コーディングエージェント（Antigravity, Cursor, Claude Code, Code
 │       ├── stats-sql-comprehension/  # 統計＆SQL高度解読 (v2.1.0)
 │       ├── teach/                    # 対話型教育ポータル構築
 │       ├── writing-great-skills/     # スキル設計・作成メタガイド
+│       ├── agy-loop/                 # 計画・評価はClaude、実装はAntigravity CLIの開発ループ (v4.0.1)
 │       ├── falsify-me/               # 批判的検討から建設的改善へ
 │       └── i-have-adhd/              # 読みやすい応答スタイル（手動起動）
 ├── docs/
@@ -56,7 +57,7 @@ AI コーディングエージェント（Antigravity, Cursor, Claude Code, Code
 
 ### 依頼内容から選ぶ
 
-迷ったときは、依頼の目的で選びます。表は、計画を固める（`grilling`）→ 抜け漏れを反証する（`falsify-me`）→ 方針と着手可否を確かめる（`decision-plan-review` / `implementation-readiness-review`）という、典型的な流れの順に並べています。コードや計画書が含まれているだけでは、特定のレビューSkillを自動的に選ぶ条件になりません。
+迷ったときは、依頼の目的で選びます。表は、計画を固める（`grilling`）→ 抜け漏れを反証する（`falsify-me`）→ 方針と着手可否を確かめる（`decision-plan-review` / `implementation-readiness-review`）→ 実装を任せて評価まで回す（`agy-loop`）という、典型的な流れの順に並べています。コードや計画書が含まれているだけでは、特定のレビューSkillを自動的に選ぶ条件になりません。
 
 | 依頼したいこと | Skill | 選ぶ目安 |
 | --- | --- | --- |
@@ -64,6 +65,7 @@ AI コーディングエージェント（Antigravity, Cursor, Claude Code, Code
 | 主張・案・コードを明示的に批判し、反証や改善案を求める | [`falsify-me`](./.agents/skills/falsify-me/SKILL.md) | 「批判的に検討」「反証」「破綻条件」など、批判と改善を依頼している |
 | 方針や技術選択の重大な前提、後戻り条件を短く確認する | [`decision-plan-review`](./.agents/skills/decision-plan-review/SKILL.md) | 具体的な実装計画の着手判定より前の、選択・前提のレビュー |
 | 具体的な変更計画で実装を始めてよいか判定する | [`implementation-readiness-review`](./.agents/skills/implementation-readiness-review/SKILL.md) | 受入条件や検証方法を含む計画の実装準備を確認したい |
+| 合格基準を先に決め、実装をAntigravity CLIに任せて評価まで回す | [`agy-loop`](./.agents/skills/agy-loop/SKILL.md) | 「agyに実装させて」「agy-loopで」と、実装を任せることを明示している |
 
 通常の説明、校正、デバッグ、一般的なコードレビューでは、これらのSkillを依頼目的だけで起動しません。単にアイデアを相談したり計画を作ったりする場合も、批判的検討や着手判定、面接を明示的に求めていなければ、それぞれの入口条件を満たしません。
 
@@ -85,7 +87,7 @@ npx skills add syrius2000/Productivity-Skill -g
 
 ---
 
-## 🛠️ 収録スキル一覧 (14 Skills)
+## 🛠️ 収録スキル一覧 (15 Skills)
 
 ### 1. 🌶️ 計画立案・思考整理 (Grilling)
 
@@ -238,10 +240,25 @@ npx skills add syrius2000/Productivity-Skill -g
 
 ---
 
+### 12. 🔁 実装を任せて回す開発ループ (Agy Loop)
+
+#### **`agy-loop`** (v4.0.1)
+- **概要**: 計画と評価をClaude、実装をAntigravity CLI（`agy`）、計画の確定とマージを人が受け持つ開発ループ。Claude Duetから、MacのClaude Codeセッションを手足にして回します。普段の操作は `go`、`fix`、`done` の3つです。
+- **対象外**: 患者データ、個人情報、社外秘。データらしいファイルや、AIに渡す許可の記録がなければ止まりますが、見落としはあります。
+- **特徴**: 合格基準を先に決め、実装は別の作業コピーで行い、範囲外の変更、テストの削除、基準の未達を機械で止めます。同じ理由で2回続けて落ちたら、人に返します。
+- **前提**: macOS、Claude Code、Antigravity CLI。Skillを入れたあとに、同梱の `scripts/install.sh` でコマンドを入れます。
+- **確認の範囲**: 代役の実装役を使った通しの試験をLinuxで行っています。本物のagyとMacでは、v4.0.1で、Pythonの課題を計画からマージまで通しました。RとStanは、本物のagyではまだ試していません。
+- **利用場面 / 起動例**:
+  - 「agy-loopで、この関数とテストを作って」
+  - 「計画を一緒に決めて、実装はagyに任せて」
+- [導入手順と練習課題](./.agents/skills/agy-loop/README.md)
+
+---
+
 ## 📜 ライセンス
 
 本リポジトリは、原則として [MIT License](./LICENSE) のもとで公開されています。
 
 各スキル個別の利用条件については、各スキルの `SKILL.md`（front matter の `license` 項目）または同梱のライセンス文書をご確認ください。
-- **汎用・教育・作業支援スキル（13件）**: `MIT`
+- **汎用・教育・作業支援スキル（14件）**: `MIT`
 - **`code-understanding-pro`**: `Internal use`（個人利用・社内検討向け。詳細は同梱の [`LICENSE.txt`](./.agents/skills/code-understanding-pro/LICENSE.txt) を参照）

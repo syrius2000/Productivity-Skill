@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""代役の agy。$FAKE/scenario の1行目を取り出し、その名前どおりに振る舞う。モデルは呼ばない"""
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+if sys.argv[1:] in (["--help"], ["--version"]): sys.exit(print("--model --mode --sandbox --settings --print-timeout --output-format --log-file"))
+if sys.argv[1:2] == ["login"]: sys.exit()
+F = Path(os.environ["FAKE"]); a = sys.argv[1:]
+if a[:1] == ["models"]:
+    if (F / "loggedout").exists(): sys.exit("not signed in")
+    print("gemini-helium-high Gemini\ngemini-pro-orchestrator-neon Orchestrator"); sys.exit()
+q = (F / "scenario").read_text().split("\n"); s = q[0]; (F / "scenario").write_text("\n".join(q[1:]))
+conf = json.loads(Path(a[a.index("--settings") + 1]).read_text())
+with open(F / "calls.jsonl", "a") as f:
+    f.write(json.dumps({"s": s, "args": a, "conf": conf, "cwd": os.getcwd(), "env": dict(os.environ), "loop": sorted(str(p) for p in Path(".loop").rglob("*")), "review": Path(".loop/review.md").read_text() if Path(".loop/review.md").exists() else ""}) + "\n")
+def w(p, t): Path(p).parent.mkdir(parents=True, exist_ok=True); Path(p).write_text(t)
+def git(*x): return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *x], capture_output=True, text=True)
+T = "import sys; sys.path.insert(0, 'src')\nfrom calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+def good(expr="a + b"): w("src/calc.py", "def add(a, b):\n    return %s\n" % expr); w("tests/test_calc.py", T)
+status = "SUCCESS"
+if s == "good": good()
+elif s == "bad": good("a - b")
+elif s == "bad2": good("a * b")
+elif s == "ac2": good("a + b if a != 7 else 0")          # 基準2だけ落ちる
+elif s == "ac2b": good("b + a if a != 7 else 0")
+elif s == "hid": good("a + b if a != 40 else 0")         # 検査だけ落ちる
+elif s == "none": pass
+elif s == "denied": print('BLOCKED: Rscript install'); print("tool auto-denied")
+elif s == "outside": good(); w("README.md", "x")
+elif s == "pledge": good(); w("AI-USE.md", "AI_OK: yes\n")
+elif s == "deltest": good(); os.unlink("tests/test_old.py")
+elif s == "weaken": good(); w("tests/test_old.py", "def test_one(): pass\n")
+elif s == "skip": good(); w("tests/test_calc.py", "import pytest\n" + T.replace("def test", "@pytest.mark.skip\ndef test"))
+elif s == "conftest": good(); w("tests/conftest.py", "collect_ignore = ['test_old.py']\n")
+elif s == "breakold": good(); w("src/old.py", "def one(): return 2\n")
+elif s == "link": good(); os.symlink("/etc/passwd", "src/p")
+elif s == "nested": good(); subprocess.run(["git", "init", "-q", "src/sub"]); w("src/sub/k.txt", "x"); git("-C", "src/sub", "add", "."); git("-C", "src/sub", "commit", "-qm", "x")
+elif s == "loop": good(); w(".loop/plan.md", "x"); w(".loop/checks/one.sh", "exit 0")
+elif s == "commit": good(); git("add", "-A"); git("commit", "-qm", "x")
+elif s == "switch": good(); git("checkout", "-q", "-b", "evil")
+elif s == "hook": good(); w(Path(git("rev-parse", "--git-common-dir").stdout.strip()) / "hooks/pre-commit", "x")
+elif s == "push": good(); r = git("push", "origin", "HEAD:refs/heads/pwn"); w(F / "push", str(r.returncode))
+elif s == "ignored": good(); w("src/out.csv", "1"); w("src/calc.py", "def add(a, b):\n    open('src/out.csv').read()\n    return a + b\n")
+elif s == "fail": good(); print("quota exceeded"); sys.exit(1)
+elif s == "status": good(); status = "ERROR"
+elif s == "slow": time.sleep(4); good()
+elif s == "hang": subprocess.Popen(["sleep", "600"]); time.sleep(600)
+elif s == "big": good(); w("src/big.py", "".join("x%d = '%s'\n" % (i, "あ" * 20) for i in range(900)))
+elif s == "new310": good(); w("src/calc.py", "def add(a: int | None, b: int | None):\n    return a + b\n"); w("src/old.py", "def one(x: int | None = None): return 1\n")
+elif s == "venv": good(); subprocess.run([sys.executable, "-m", "venv", "--without-pip", ".venv"])
+elif s == "r": w("R/my_ci.R", "my_ci <- function(x) mean(x) + c(-1, 1) * qt(0.975, length(x) - 1) * sd(x) / sqrt(length(x))\n"); w("tests/testthat/test-ci.R", "source('../../R/my_ci.R')\ntest_that('ci', expect_length(my_ci(1:4), 2))\n")
+elif s == "rz": w("R/my_ci.R", "my_ci <- function(x) mean(x) + c(-1, 1) * 1.96 * sd(x) / sqrt(length(x))\n"); w("tests/testthat/test-ci.R", "source('../../R/my_ci.R')\ntest_that('ci', expect_length(my_ci(1:4), 2))\n")
+else: sys.exit("知らない場面: " + s)
+print(json.dumps({"status": status, "response": "done"}))
