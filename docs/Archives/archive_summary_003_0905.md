@@ -52,7 +52,7 @@ author: Antigravity (Gemini 3.8 Flash)
 - **作成日**: 2026-09-05 04:53 (JST)
 - **タイトル**: Quality Loop QAスキル正本統合・配布同期の実装計画
 - **要約・成果**:
-  - `/Users/myamaguchi/Programing/QA-products`（開発正本）と `Productivity-Skill`（利用配布先）の間で生じた `review-standalone` 関連のコード・schema・版の差異を解消するための同期計画。
+  - `QA-products`（開発正本）と `Productivity-Skill`（利用配布先）の間で生じた `review-standalone` 関連のコード・schema・版の差異を解消するための同期計画。
   - 開発正本の一貫性と利用側の独立性を保つ境界を整理した。
 
 ---
